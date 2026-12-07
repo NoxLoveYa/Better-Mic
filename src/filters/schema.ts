@@ -8,7 +8,8 @@ export type FilterKind =
   | "limiter"
   | "gain"
   | "polarity"
-  | "delay";
+  | "delay"
+  | "dehum";
 
 export type ParamValue = number | string;
 
@@ -106,6 +107,23 @@ export const FILTERS: Record<FilterKind, FilterDef> = {
     label: "Sync offset (delay)",
     params: [{ key: "delay", label: "Delay", min: 0, max: 1900, step: 1, def: 0, unit: "ms" }],
   },
+  dehum: {
+    label: "De-hum",
+    params: [
+      {
+        key: "frequency",
+        label: "Mains frequency",
+        def: "auto",
+        options: [
+          { value: "auto", label: "Auto-detect" },
+          { value: "50", label: "50 Hz (Europe, Asia…)" },
+          { value: "60", label: "60 Hz (Americas…)" },
+        ],
+      },
+      { key: "harmonics", label: "Harmonics", min: 1, max: 8, step: 1, def: 4 },
+      { key: "q", label: "Narrowness", min: 5, max: 50, step: 1, def: 25 },
+    ],
+  },
 };
 
 /** One-liners for the "Add filter" menu. */
@@ -120,6 +138,7 @@ export const FILTER_HINTS: Record<FilterKind, string> = {
   gain: "Raise or lower the overall volume",
   polarity: "Flips the waveform; fixes phase problems",
   delay: "Delays the mic, e.g. to sync with video",
+  dehum: "Removes 50/60 Hz electrical hum and its buzz",
 };
 
 export const defaultParams = (kind: FilterKind): Record<string, ParamValue> =>

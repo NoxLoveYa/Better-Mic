@@ -1,4 +1,5 @@
 mod basic;
+mod dehum;
 mod denoise;
 mod dynamics;
 mod nvidia;
@@ -76,6 +77,7 @@ fn make(kind: &str) -> Option<Box<dyn Filter>> {
         "gain" => Box::new(basic::Gain::new()),
         "polarity" => Box::new(basic::Polarity),
         "delay" => Box::new(basic::Delay::new()),
+        "dehum" => Box::new(dehum::Dehum::new()),
         _ => return None,
     })
 }
@@ -107,7 +109,7 @@ mod tests {
 
     #[test]
     fn every_filter_is_finite() {
-        for k in ["denoise", "gate", "eq3", "expander", "compressor", "upward", "limiter", "gain", "polarity", "delay"] {
+        for k in ["denoise", "gate", "eq3", "expander", "compressor", "upward", "limiter", "gain", "polarity", "delay", "dehum"] {
             let out = run(k, serde_json::json!({}), sine(0.5), 20);
             assert!(out.iter().all(|s| s.is_finite()), "{k}");
         }
@@ -139,6 +141,81 @@ mod tests {
         assert!((peak(&out[out.len() - FRAME..]) - 0.5).abs() < 0.01);
         let d = run("delay", serde_json::json!({ "delay": 10.0 }), |n| if n == 0 { 1.0 } else { 0.0 }, 2);
         assert_eq!(d[480], 1.0);
+    }
+
+    /// Mains hum: fundamental plus 2nd and 3rd harmonics, `db` dBFS peak for the fundamental.
+    fn hum(f0: f64, db: f32) -> impl Fn(usize) -> f32 {
+        let amp = db_to_lin(db) as f64;
+        move |n| {
+            let t = n as f64 / SR as f64;
+            let w = 2.0 * std::f64::consts::PI * f0 * t;
+            (amp * (w.sin() + 0.5 * (2.0 * w).sin() + 0.25 * (3.0 * w).sin())) as f32
+        }
+    }
+
+    fn rms(v: &[f32]) -> f32 {
+        (v.iter().map(|s| s * s).sum::<f32>() / v.len() as f32).sqrt()
+    }
+
+    fn attenuation_db(input: &impl Fn(usize) -> f32, out: &[f32]) -> f32 {
+        let tail = out.len() - SR as usize;
+        let reference: Vec<f32> = (tail..out.len()).map(input).collect();
+        lin_to_db(rms(&reference)) - lin_to_db(rms(&out[tail..]))
+    }
+
+    #[test]
+    fn dehum_removes_fixed_mains() {
+        for f0 in [50.0, 60.0] {
+            let input = hum(f0, -30.0);
+            let out = run("dehum", serde_json::json!({ "frequency": format!("{}", f0 as u32) }), &input, 200);
+            let att = attenuation_db(&input, &out);
+            assert!(att >= 20.0, "{f0} Hz attenuated only {att} dB");
+        }
+    }
+
+    #[test]
+    fn dehum_passes_voice_band() {
+        let tone = |n: usize| 0.3 * (2.0 * std::f64::consts::PI * 1000.0 * n as f64 / SR as f64).sin() as f32;
+        for params in [serde_json::json!({ "frequency": "60", "harmonics": 8 }), serde_json::json!({})] {
+            let out = run("dehum", params, tone, 100);
+            let tail = &out[out.len() - SR as usize / 2..];
+            let reference: Vec<f32> = (out.len() - SR as usize / 2..out.len()).map(tone).collect();
+            let diff = lin_to_db(rms(tail)) - lin_to_db(rms(&reference));
+            assert!(diff.abs() < 0.5, "1 kHz changed by {diff} dB");
+        }
+    }
+
+    #[test]
+    fn dehum_auto_detects_mains_in_pauses() {
+        for f0 in [60.0, 50.0] {
+            let input = hum(f0, -45.0);
+            let out = run("dehum", serde_json::json!({ "frequency": "auto" }), &input, 800);
+            let att = attenuation_db(&input, &out);
+            assert!(att >= 20.0, "auto {f0} Hz attenuated only {att} dB");
+        }
+    }
+
+    #[test]
+    fn dehum_auto_detects_strong_hum() {
+        // Strong hum makes every frame louder than the old absolute -40 dBFS gate; the relative gate still sees it as quiet.
+        let input = hum(60.0, -25.0);
+        let out = run("dehum", serde_json::json!({ "frequency": "auto" }), &input, 800);
+        let att = attenuation_db(&input, &out);
+        assert!(att >= 20.0, "auto 60 Hz at -25 dBFS attenuated only {att} dB");
+    }
+
+    #[test]
+    fn auto_switch_stays_bounded() {
+        // 50 Hz hum (the default) for 4 s, then the mains change to 60 Hz: the notches keep their state through the retune.
+        let (h50, h60) = (hum(50.0, -20.0), hum(60.0, -20.0));
+        let input = move |n: usize| if n < 400 * FRAME { h50(n) } else { h60(n) };
+        let out = run("dehum", serde_json::json!({ "frequency": "auto" }), &input, 1000);
+        assert!(out.iter().all(|s| s.is_finite()));
+        // The input itself jumps phase at 4 s, which rings the notch; the retune must not add more than that (measured: same peak as with a reset).
+        let loudest_in = (0..out.len()).map(|n| input(n).abs()).fold(0.0, f32::max);
+        assert!(peak(&out) <= loudest_in * 2.0, "out {} in {loudest_in}", peak(&out));
+        let att = attenuation_db(&input, &out);
+        assert!(att >= 20.0, "auto 50 -> 60 Hz at -20 dBFS attenuated only {att} dB");
     }
 
     #[test]
