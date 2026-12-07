@@ -57,6 +57,9 @@ struct MeterPayload {
     in_rms: f32,
     out_peak: f32,
     out_rms: f32,
+    /// Level after the chain but BEFORE mute and the tune silencing, so the Auto-tune wizard can measure while the cable is silent.
+    proc_peak: f32,
+    proc_rms: f32,
     buffered_ms: f32,
     exclusive: bool,
 }
@@ -168,13 +171,14 @@ pub fn start(
     output: Option<String>,
     chain: Vec<FilterCfg>,
     mute: Arc<AtomicBool>,
+    tune: Arc<AtomicBool>,
 ) -> Result<EngineHandle, String> {
     let (tx, rx) = mpsc::channel();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
     let join = thread::spawn(move || match build(&app, input.as_deref(), output.as_deref()) {
         Ok(io) => {
             let _ = ready_tx.send(Ok(()));
-            run(app, io, chain, rx, mute);
+            run(app, io, chain, rx, mute, tune);
         }
         Err(e) => {
             let _ = ready_tx.send(Err(e));
@@ -305,7 +309,9 @@ impl Level {
     }
 }
 
-fn run(app: AppHandle, mut io: Io, cfg: Vec<FilterCfg>, rx: mpsc::Receiver<Msg>, mute: Arc<AtomicBool>) {
+/// `tune` is set while the Auto-tune wizard runs: the virtual cable gets silence (so the shout and the typing never reach
+/// Discord or OBS), mute is ignored, and preview still plays the processed signal.
+fn run(app: AppHandle, mut io: Io, cfg: Vec<FilterCfg>, rx: mpsc::Receiver<Msg>, mute: Arc<AtomicBool>, tune: Arc<AtomicBool>) {
     let mut chain = Chain::default();
     chain.apply(cfg);
 
@@ -314,7 +320,8 @@ fn run(app: AppHandle, mut io: Io, cfg: Vec<FilterCfg>, rx: mpsc::Receiver<Msg>,
 
     let (mut raw, mut acc) = (Vec::<f32>::new(), Vec::<f32>::new());
     let mut frame = [0f32; FRAME];
-    let (mut lin, mut lout) = (Level::default(), Level::default());
+    let (mut lin, mut lproc, mut lout) = (Level::default(), Level::default(), Level::default());
+    let silence = [0f32; FRAME];
     let mut last_emit = Instant::now();
 
     loop {
@@ -352,12 +359,16 @@ fn run(app: AppHandle, mut io: Io, cfg: Vec<FilterCfg>, rx: mpsc::Receiver<Msg>,
 
             lin.add(&frame);
             chain.process(&mut frame);
-            if mute.load(Ordering::Relaxed) {
+            lproc.add(&frame);
+            let tuning = tune.load(Ordering::Relaxed);
+            if mute.load(Ordering::Relaxed) && !tuning {
                 frame.fill(0.0);
             }
-            lout.add(&frame);
+            // The Out meter shows what the cable really gets, so a silent cable (tuning) is never hidden.
+            let sent: &[f32] = if tuning { &silence } else { &frame };
+            lout.add(sent);
 
-            io.out.push(&frame);
+            io.out.push(sent);
             if let Some(p) = preview.as_mut() {
                 p.push(&frame);
             }
@@ -367,10 +378,14 @@ fn run(app: AppHandle, mut io: Io, cfg: Vec<FilterCfg>, rx: mpsc::Receiver<Msg>,
         if last_emit.elapsed() >= Duration::from_millis(33) {
             last_emit = Instant::now();
             let (in_peak, in_rms) = lin.take();
+            let (proc_peak, proc_rms) = lproc.take();
             let (out_peak, out_rms) = lout.take();
             let buffered_ms = io.out.buffered_ms();
             let exclusive = io.out.exclusive();
-            let _ = app.emit("meter", MeterPayload { in_peak, in_rms, out_peak, out_rms, buffered_ms, exclusive });
+            let _ = app.emit(
+                "meter",
+                MeterPayload { in_peak, in_rms, out_peak, out_rms, proc_peak, proc_rms, buffered_ms, exclusive },
+            );
         }
 
         thread::park_timeout(Duration::from_millis(5));

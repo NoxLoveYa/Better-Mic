@@ -13,6 +13,8 @@ pub const AUTOSTART_ARG: &str = "--autostarted";
 pub struct AppState {
     engine: Mutex<Option<EngineHandle>>,
     mute: Arc<AtomicBool>,
+    /// The Auto-tune wizard is running: the virtual cable stays silent (see `engine::run`).
+    tune: Arc<AtomicBool>,
     pub close_to_tray: AtomicBool,
 }
 
@@ -161,7 +163,7 @@ pub fn start_engine(
     if let Some(old) = slot.take() {
         old.stop();
     }
-    *slot = Some(engine::start(app, input, output, chain, state.mute.clone())?);
+    *slot = Some(engine::start(app, input, output, chain, state.mute.clone(), state.tune.clone())?);
     Ok(())
 }
 
@@ -191,6 +193,12 @@ pub fn set_chain(state: State<AppState>, chain: Vec<FilterCfg>) {
 #[tauri::command]
 pub fn set_mute(state: State<AppState>, mute: bool) {
     state.mute.store(mute, Ordering::Relaxed);
+}
+
+/// While on, the virtual cable gets silence but the meters and preview still see the processed signal.
+#[tauri::command]
+pub fn set_tune(state: State<AppState>, on: bool) {
+    state.tune.store(on, Ordering::Relaxed);
 }
 
 fn preset_path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {

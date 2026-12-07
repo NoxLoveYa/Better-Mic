@@ -24,6 +24,8 @@ interface Snapshot {
   chain: FilterCfg[];
   activePreset: string | null;
   presetBaseline: string | null;
+  /** A preset file that Undo must write back (set when a save replaced an existing preset). */
+  restoreFile?: { name: string; chain: FilterCfg[] };
 }
 
 const loadSaved = (): Saved => {
@@ -66,8 +68,12 @@ interface State extends Saved {
   nvidiaPrompt: boolean;
   nvidiaInstall: NvidiaInstallProgress | null;
   nvidiaError: string | null;
+  /** Whether the Auto-tune wizard is open. */
+  tuneOpen: boolean;
 
   init: () => Promise<void>;
+  openTune: () => void;
+  closeTune: () => void;
   installCable: () => Promise<void>;
   openNvidiaPrompt: () => void;
   closeNvidiaPrompt: () => void;
@@ -82,7 +88,7 @@ interface State extends Saved {
   setCloseToTray: (on: boolean) => void;
   dismissError: () => void;
   dismissNotice: () => void;
-  undoChain: () => void;
+  undoChain: () => Promise<void>;
 
   addFilter: (kind: FilterKind) => void;
   removeFilter: (id: string) => void;
@@ -99,6 +105,8 @@ interface State extends Saved {
   loadPreset: (name: string) => Promise<void>;
   deletePreset: (name: string) => Promise<void>;
   resetChain: () => void;
+  /** Saves `chain` as preset `name`, then makes it the current chain. Resolves false (and changes nothing) if saving failed. Undo also restores a replaced preset file. */
+  applyTunedPreset: (chain: FilterCfg[], name: string) => Promise<boolean>;
 }
 
 export const useStore = create<State>((set, get) => {
@@ -113,7 +121,8 @@ export const useStore = create<State>((set, get) => {
   const setChain = (chain: FilterCfg[]) => {
     set({ chain });
     persist();
-    if (get().running) api.setChain(chain).catch((e) => set({ error: String(e) }));
+    // While the Auto-tune wizard runs it owns the engine's chain; it pushes the store chain itself when it closes.
+    if (get().running && !get().tuneOpen) api.setChain(chain).catch((e) => set({ error: String(e) }));
   };
 
   const fail = (e: unknown) => set({ error: String(e) });
@@ -152,6 +161,10 @@ export const useStore = create<State>((set, get) => {
     nvidiaPrompt: false,
     nvidiaInstall: null,
     nvidiaError: null,
+    tuneOpen: false,
+
+    openTune: () => set({ tuneOpen: true }),
+    closeTune: () => set({ tuneOpen: false }),
 
     openNvidiaPrompt: () => set({ nvidiaPrompt: true, nvidiaError: null }),
     closeNvidiaPrompt: () => {
@@ -198,6 +211,8 @@ export const useStore = create<State>((set, get) => {
     },
 
     init: async () => {
+      // A webview reload can leave the cable silenced by a wizard that never got to restore.
+      await api.setTune(false).catch(() => {});
       await api.onMeter((meter) => set({ meter }));
       await api.onError((error) => {
         api.stop().catch(() => {});
@@ -327,11 +342,23 @@ export const useStore = create<State>((set, get) => {
 
     dismissError: () => set({ error: null, notice: null, undo: null }),
     dismissNotice: () => set({ notice: null, undo: null }),
-    undoChain: () => {
+    undoChain: async () => {
       const u = get().undo;
       if (!u) return;
+      set({ undo: null }); // before the await, so a double click can't run it twice
+      if (u.restoreFile) {
+        // Put the replaced preset file back first; if that fails, change nothing so chain and file stay consistent.
+        try {
+          await api.savePreset(u.restoreFile.name, u.restoreFile.chain);
+        } catch (e) {
+          set({ undo: u });
+          fail(e);
+          return;
+        }
+      }
       replaceChain(u.chain, u.activePreset, u.presetBaseline);
       say("Undone");
+      if (u.restoreFile) await get().refreshPresets().catch(fail);
     },
 
     addFilter: (kind) => {
@@ -401,6 +428,33 @@ export const useStore = create<State>((set, get) => {
       const prev = snapshot();
       replaceChain(defaultChain(), null, null);
       say("Reset to the default chain", prev);
+    },
+    applyTunedPreset: async (chain, name) => {
+      const prev = snapshot();
+      const lower = name.toLowerCase();
+      const existing = get().presets.find((p) => p.toLowerCase() === lower);
+      const undo: Snapshot = { ...prev };
+      try {
+        if (existing) {
+          // Keep the file we are about to overwrite, so Undo can put it back.
+          try {
+            undo.restoreFile = { name: existing, chain: await api.loadPreset(existing) };
+          } catch {
+            // Unreadable old file: Undo can't restore it, so don't let the snapshot claim it is still the active preset.
+            if (prev.activePreset?.toLowerCase() === lower) Object.assign(undo, { activePreset: null, presetBaseline: null });
+          }
+        }
+        await api.savePreset(name, chain);
+      } catch (e) {
+        fail(e);
+        return false;
+      }
+      replaceChain(chain, name, signature(chain));
+      // The wizard is still open here, so replaceChain didn't push: send the saved chain to the engine ourselves.
+      if (get().running) await api.setChain(chain).catch(fail);
+      await get().refreshPresets().catch(fail);
+      say(`Saved “${name}”`, undo);
+      return true;
     },
   };
 });

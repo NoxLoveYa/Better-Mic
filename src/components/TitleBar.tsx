@@ -57,6 +57,8 @@ function Settings() {
 
 export function TitleBar() {
   const { running, preview, muted, togglePreview, toggleRun, toggleMute } = useStore();
+  // The Auto-tune wizard owns engine, preview and mute while it is open; changing them would corrupt its measurement.
+  const tuning = useStore((s) => s.tuneOpen);
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -78,16 +80,16 @@ export function TitleBar() {
       <div className="actions">
         <button
           className={preview ? "toggled" : ""}
-          disabled={!running}
+          disabled={!running || tuning}
           onClick={togglePreview}
           title="Play the processed mic on the Windows default output. Use headphones to avoid feedback."
         >
           {preview ? "Previewing" : "Preview"}
         </button>
-        <button className={muted ? "active" : ""} onClick={toggleMute}>
+        <button className={muted ? "active" : ""} disabled={tuning} onClick={toggleMute}>
           {muted ? "Muted" : "Mute"}
         </button>
-        <button className={running ? "danger" : "primary"} onClick={toggleRun}>
+        <button className={running ? "danger" : "primary"} disabled={tuning} onClick={toggleRun}>
           {running ? "Stop" : "Start"}
         </button>
         <Settings />

@@ -79,6 +79,7 @@ fn main() {
             commands::set_chain,
             commands::set_preview,
             commands::set_mute,
+            commands::set_tune,
             commands::list_presets,
             commands::save_preset,
             commands::load_preset,

@@ -19,6 +19,9 @@ export interface Meter {
   in_rms: number;
   out_peak: number;
   out_rms: number;
+  /** Level after the chain, before mute and before the tune silencing. */
+  proc_peak: number;
+  proc_rms: number;
   buffered_ms: number;
   exclusive: boolean;
 }
@@ -57,6 +60,8 @@ export const api = {
   setCloseToTray: (on: boolean) => invoke<void>("set_close_to_tray", { on }),
   setPreview: (on: boolean) => invoke<void>("set_preview", { on }),
   setMute: (mute: boolean) => invoke<void>("set_mute", { mute }),
+  /** While on, the virtual cable stays silent and the meters and preview see the processed signal (Auto-tune wizard). */
+  setTune: (on: boolean) => invoke<void>("set_tune", { on }),
   listPresets: () => invoke<string[]>("list_presets"),
   savePreset: (name: string, chain: FilterCfg[]) => invoke<void>("save_preset", { name, chain }),
   loadPreset: (name: string) => invoke<FilterCfg[]>("load_preset", { name }),

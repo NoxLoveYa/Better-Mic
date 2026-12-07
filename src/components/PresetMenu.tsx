@@ -9,7 +9,7 @@ export function PresetMenu() {
   const activePreset = useStore((s) => s.activePreset);
   const baseline = useStore((s) => s.presetBaseline);
   const sig = useStore((s) => signature(s.chain));
-  const { loadPreset, savePreset, saveActivePreset, deletePreset, resetChain } = useStore.getState();
+  const { loadPreset, savePreset, saveActivePreset, deletePreset, resetChain, openTune } = useStore.getState();
 
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -40,6 +40,7 @@ export function PresetMenu() {
     const key = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
+        if (useStore.getState().tuneOpen) return; // the Auto-tune wizard owns the chain while it is open
         save();
       }
     };
@@ -136,6 +137,15 @@ export function PresetMenu() {
             <Icon name="plus" /> Save current chain as new preset…
           </button>
         )}
+        <button
+          className="pm-item"
+          onClick={() => {
+            openTune();
+            close();
+          }}
+        >
+          <Icon name="tune" /> Auto-tune my mic…
+        </button>
         <button
           className="pm-item"
           onClick={() => {

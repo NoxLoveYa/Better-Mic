@@ -9,6 +9,7 @@ import { PresetMenu } from "./components/PresetMenu";
 import { Select } from "./components/Select";
 import { TitleBar } from "./components/TitleBar";
 import { Toast } from "./components/Toast";
+import { TuneWizard } from "./components/TuneWizard";
 
 export default function App() {
   const s = useStore();
@@ -22,21 +23,28 @@ export default function App() {
   }, []);
 
   const cableFound = s.devices?.outputs.some((d) => /CABLE Input/i.test(d.name));
+  // Keyboard focus can't reach the app behind the Auto-tune modal. (Set on each element, not a wrapper: #root is a flex column.)
+  const behind = s.tuneOpen || undefined;
   const allFolded = s.chain.length > 0 && s.chain.every((f) => s.collapsed[f.id]);
 
   return (
     <>
       <TitleBar />
       <NvidiaPrompt />
-      <div className="toolbar">
+      <TuneWizard />
+      <div className="toolbar" inert={behind}>
         <PresetMenu />
+        <button className="tune-btn" onClick={s.openTune} title="Measure your voice and build a preset from it">
+          <Icon name="tune" />
+          <span className="btn-text">Auto-tune</span>
+        </button>
         <span className="spacer" />
         <button className="ghost" onClick={() => s.setAllCollapsed(!allFolded)}>
           {allFolded ? "Expand all" : "Collapse all"}
         </button>
         <AddFilter />
       </div>
-      <div className="scroll">
+      <div className="scroll" inert={behind}>
         <div className="app">
           {s.error && (
             <div className="banner error" onClick={s.dismissError}>
@@ -103,7 +111,7 @@ export default function App() {
           </ol>
         </div>
       </div>
-      <footer className="footer">
+      <footer className="footer" inert={behind}>
         <Toast />
         <Meters />
       </footer>

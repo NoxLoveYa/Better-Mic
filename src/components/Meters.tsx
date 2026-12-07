@@ -1,7 +1,7 @@
 import { useStore } from "../store";
 
 const FLOOR = -60;
-const pct = (db: number) => Math.max(0, Math.min(100, ((db - FLOOR) / -FLOOR) * 100));
+export const pct = (db: number) => Math.max(0, Math.min(100, ((db - FLOOR) / -FLOOR) * 100));
 const zone = (db: number) => (db > -9 ? "red" : db > -20 ? "amber" : "green");
 const TICKS = Array.from({ length: 13 }, (_, i) => FLOOR + i * 5);
 
