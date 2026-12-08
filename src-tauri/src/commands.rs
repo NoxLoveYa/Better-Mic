@@ -223,6 +223,12 @@ pub fn quadcast_set_config(state: State<AppState>, config: quadcast::Config) {
     state.quadcast.set_config(config);
 }
 
+/// While on, the LED thread emits `quadcast-frame` (the 108 colours it renders, by LED index) about ten times a second.
+#[tauri::command]
+pub fn quadcast_preview(state: State<AppState>, on: bool) {
+    state.quadcast.set_preview(on);
+}
+
 fn preset_path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
     let ok = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'));
     if !ok {

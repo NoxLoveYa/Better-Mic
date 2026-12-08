@@ -401,11 +401,51 @@ button.link:hover:not(:disabled) { box-shadow: none; text-decoration: underline;
 .qc-status { display: flex; align-items: center; gap: 10px; color: var(--dim); }
 .qc-status.error { color: var(--danger); }
 .qc-status.live { color: var(--text); }
-.qc-grid { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 20px; align-items: start; }
+.qc-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 20px; align-items: start; }
+.qc-grid.solo { grid-template-columns: minmax(0, 1fr); }
 .qc-controls { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
-.qc-mic { width: 100%; max-width: 200px; height: auto; justify-self: center; transition: opacity 0.2s; }
-.qc-effects { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-top: 10px; }
+.qc-effect-groups { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; }
+.qc-group { display: flex; flex-direction: column; gap: 6px; }
+.qc-group-label { color: var(--faint); font-size: 10px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
+.qc-effects { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
 .qc-hint { margin: 10px 0 0; color: var(--dim); }
+
+/* The unrolled mic: 12 columns (0 = back, 6 = front, 11 = back again) by 9 rows of LED dots. The preview and the paint
+   editor share the look; only the cell size differs. */
+.qc-preview, .qc-editor { --cell: 20px; --gap: 3px; display: flex; flex-direction: column; gap: 6px; width: max-content; max-width: 100%; }
+.qc-preview { position: sticky; top: 0; }
+.qc-preview small, .qc-paint-hint { color: var(--faint); font-size: 11px; }
+.qc-editor { --cell: 26px; --gap: 4px; }
+.qc-edges { position: relative; height: 14px; width: calc(12 * var(--cell) + 11 * var(--gap)); color: var(--faint); font-size: 10px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
+.qc-edges .back:first-child { position: absolute; left: 0; }
+.qc-edges .back:last-child { position: absolute; right: 0; }
+.qc-edges .front { position: absolute; left: calc(6 * (var(--cell) + var(--gap)) + var(--cell) / 2); translate: -50% 0; color: var(--dim); }
+.qc-led-grid { display: flex; flex-direction: column; gap: var(--gap); touch-action: none; user-select: none; }
+.qc-led-row { display: flex; gap: var(--gap); }
+.qc-led {
+  flex: none; display: block; width: var(--cell); height: var(--cell); border-radius: 50%;
+  background: var(--led, #000); border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.qc-led-grid.idle .qc-led { background: transparent; border-style: dashed; opacity: 0.5; }
+.qc-led.front { border-color: rgba(255, 255, 255, 0.18); }
+.qc-led-grid.editor { cursor: crosshair; }
+.qc-led-grid.editor[data-tool="picker"] { cursor: copy; }
+.qc-led-grid.editor .qc-led { transition: border-color 0.1s; }
+.qc-led-grid.editor .qc-led:hover { border-color: var(--accent); }
+.qc-led-grid.editor .qc-led:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.qc-paint { display: flex; flex-direction: column; gap: 14px; }
+.qc-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.qc-tools-gap { flex: 1; }
+.qc-paint-body { display: flex; flex-wrap: wrap; gap: 20px 28px; align-items: flex-start; }
+.qc-palette { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.qc-recent { display: flex; flex-direction: column; gap: 6px; }
+.qc-swatches { display: grid; grid-template-columns: repeat(5, 24px); gap: 6px; }
+.qc-swatch { width: 24px; height: 24px; padding: 0; background: var(--sw); border-radius: 50%; border: 1px solid var(--line-strong); }
+.qc-swatch.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--accent); }
+.qc-fills { display: flex; flex-wrap: wrap; gap: 6px; max-width: 250px; }
+.qc-fills .label { flex-basis: 100%; }
+.qc-fills button { height: 28px; padding: 0 10px; }
 .qc-options { display: flex; flex-direction: column; gap: 16px; }
 .qc-options .params { margin-top: 0; }
 .qc-colours { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px 28px; }
@@ -446,12 +486,12 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
 @media (max-width: 760px) {
   .toolbar { flex-wrap: wrap; }
   .qc-grid { grid-template-columns: minmax(0, 1fr); }
-  .qc-effects { grid-template-columns: repeat(3, 1fr); }
-  .qc-mic { grid-row: 1; max-width: 120px; }
+  .qc-preview { grid-row: 1; position: static; justify-self: center; }
 }
 @media (max-height: 640px) {
   .tabs button { height: 30px; }
-  .qc-mic { max-width: 96px; }
+  .qc-preview { --cell: 14px; --gap: 2px; }
+  .qc-editor { --cell: 22px; --gap: 3px; }
   .qc-controls { gap: 12px; }
   .qc-grid { gap: 12px; }
   .app { padding-top: 12px; gap: 12px; }

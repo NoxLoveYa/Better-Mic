@@ -10,7 +10,7 @@ pub const VID: u16 = 0x03F0;
 pub const PID: u16 = 0x02B5;
 
 pub const LEDS: usize = 108;
-/// The LEDs form 12 columns around the cylindrical body (column 0 at the back, column 5 and 6 at the front) of 9 rows.
+/// The LEDs form 12 columns around the cylindrical body (column 6 is the front centre, column 0 the back) of 9 rows.
 pub const COLUMNS: usize = 12;
 pub const ROWS: usize = 9;
 

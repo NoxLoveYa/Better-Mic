@@ -63,6 +63,8 @@ fn main() {
                 if window.state::<commands::AppState>().close_to_tray.load(Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = window.hide();
+                    // Nobody sees the preview in the tray; the tab turns it on again when the window is back.
+                    window.state::<commands::AppState>().quadcast.set_preview(false);
                 }
             }
         })
@@ -84,6 +86,7 @@ fn main() {
             commands::set_tune,
             commands::quadcast_status,
             commands::quadcast_set_config,
+            commands::quadcast_preview,
             commands::list_presets,
             commands::save_preset,
             commands::load_preset,

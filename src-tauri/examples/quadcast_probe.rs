@@ -120,11 +120,11 @@ fn main() {
 
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "order") {
-        // Single-LED walk over two groups of 9 starting at column `col` (default 5, which should face the front),
+        // Single-LED walk over two groups of 9 starting at column `col` (default 6, the front centre),
         // 0.5 s each: shows which end of a column comes first and whether the next column runs the same way or back
         // (serpentine). The first LED of the walk stays red as a marker; the two columns glow dim blue so they're easy
         // to find.
-        let col: usize = args.get(pos + 1).and_then(|s| s.parse().ok()).unwrap_or(5).min(COLUMNS - 2);
+        let col: usize = args.get(pos + 1).and_then(|s| s.parse().ok()).unwrap_or(6).min(COLUMNS - 2);
         let start = col * ROWS;
         let span = 2 * ROWS;
         println!(

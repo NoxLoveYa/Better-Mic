@@ -12,6 +12,7 @@ import {
 } from "./api";
 import { FILTERS, defaultChain, makeFilter, type FilterCfg, type FilterKind, type ParamValue } from "./filters/schema";
 import { normalizeChain, signature } from "./filters/chain";
+import { blankPaint, isHex } from "./quadcastGrid";
 
 const STORAGE_KEY = "better-mic";
 
@@ -41,6 +42,9 @@ const defaultQuadcast = (): QuadcastConfig => ({
   brightness: 100,
   speed: 50,
   muteIndicator: true,
+  voice: false,
+  paint: blankPaint(),
+  paintTouched: false,
 });
 
 /** Makes whatever was saved safe to use: unknown effects, malformed colours and out-of-range numbers fall back to the defaults. */
@@ -56,6 +60,9 @@ export function normalizeQuadcast(raw: unknown): QuadcastConfig {
   const effect = QUADCAST_EFFECTS.find((e) => e === r.effect) ?? d.effect;
   const upper = colour(r.upper, d.upper);
   const link = r.link === undefined ? d.link : Boolean(r.link);
+  // A paint list of the wrong length or with bad entries keeps what is good and repairs the rest with black.
+  const saved = Array.isArray(r.paint) ? r.paint : [];
+  const paint = d.paint.map((black, i) => (isHex(saved[i]) ? saved[i].toLowerCase() : black));
   return {
     effect,
     upper,
@@ -64,6 +71,10 @@ export function normalizeQuadcast(raw: unknown): QuadcastConfig {
     brightness: percent(r.brightness, d.brightness),
     speed: percent(r.speed, d.speed),
     muteIndicator: r.muteIndicator === undefined ? d.muteIndicator : Boolean(r.muteIndicator),
+    voice: r.voice === undefined ? d.voice : Boolean(r.voice),
+    paint,
+    // Configs saved before the flag existed count as touched when they hold any colour.
+    paintTouched: r.paintTouched === undefined ? paint.some((c) => c !== d.paint[0]) : Boolean(r.paintTouched),
   };
 }
 
@@ -124,8 +135,8 @@ interface State extends Saved {
 
   init: () => Promise<void>;
   setTab: (tab: Tab) => void;
-  /** Changes the QuadCast lighting and applies it to the mic right away. */
-  setQuadcast: (patch: Partial<QuadcastConfig>) => void;
+  /** Changes the QuadCast lighting and applies it to the mic right away. `save: false` skips writing localStorage (mid-stroke paint updates). */
+  setQuadcast: (patch: Partial<QuadcastConfig>, opts?: { save?: boolean }) => void;
   openTune: () => void;
   closeTune: () => void;
   installCable: () => Promise<void>;
@@ -235,9 +246,10 @@ export const useStore = create<State>((set, get) => {
     quadcastStatus: { connected: false, controlling: false, error: null },
 
     setTab: (tab) => set({ tab }),
-    setQuadcast: (patch) => {
+    setQuadcast: (patch, opts) => {
       const prev = get().quadcast;
       const quadcast = { ...prev, ...patch };
+      if (patch.paint !== undefined) quadcast.paintTouched = true;
       // Linked zones share one colour: whichever was just changed wins, and turning the link on copies the top one.
       if (quadcast.link && patch.lower !== undefined && patch.upper === undefined && patch.link === undefined) {
         quadcast.upper = quadcast.lower;
@@ -245,7 +257,7 @@ export const useStore = create<State>((set, get) => {
         quadcast.lower = quadcast.upper;
       }
       set({ quadcast });
-      persist();
+      if (opts?.save !== false) persist();
       api.quadcastSetConfig(quadcast).catch(fail);
     },
 
@@ -299,6 +311,8 @@ export const useStore = create<State>((set, get) => {
     init: async () => {
       // A webview reload can leave the cable silenced by a wizard that never got to restore.
       await api.setTune(false).catch(() => {});
+      // ...and the preview flag survives a reload too, though no tab is asking for it any more.
+      api.quadcastPreview(false).catch(() => {});
       await api.onMeter((meter) => set({ meter }));
       await api.onError((error) => {
         api.stop().catch(() => {});

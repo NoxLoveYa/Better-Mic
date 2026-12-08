@@ -42,12 +42,29 @@ export interface NvidiaInstallProgress {
   total: number;
 }
 
-export const QUADCAST_EFFECTS = ["off", "solid", "breathing", "rainbow", "wave", "voice"] as const;
+export const QUADCAST_EFFECTS = [
+  "off",
+  "solid",
+  "paint",
+  "breathing",
+  "rainbow",
+  "wave",
+  "aurora",
+  "fire",
+  "lava",
+  "plasma",
+  "twinkle",
+  "rain",
+  "spiral",
+  "comet",
+  "voice",
+] as const;
 export type QuadcastEffect = (typeof QUADCAST_EFFECTS)[number];
 
 export interface QuadcastConfig {
   effect: QuadcastEffect;
-  /** "#rrggbb"; `upper` is the top zone colour and `lower` the bottom zone colour (names kept for saved configs). */
+  /** "#rrggbb"; `upper` is the top zone colour and `lower` the bottom zone colour (names kept for saved configs).
+   *  They are also colour A and colour B of the effects with two colours. */
   upper: string;
   lower: string;
   /** UI only: keep the bottom colour equal to the top one. */
@@ -58,6 +75,12 @@ export interface QuadcastConfig {
   speed: number;
   /** Show solid red while Better Mic's mute is on. */
   muteIndicator: boolean;
+  /** Let the voice level drive the animated effects. */
+  voice: boolean;
+  /** The Paint effect: 108 "#rrggbb", indexed by LED index (see quadcastGrid.ts). */
+  paint: string[];
+  /** UI only: the user has edited or filled the paint (even to all black), so picking Paint never seeds it again. */
+  paintTouched: boolean;
 }
 
 export interface QuadcastStatus {
@@ -90,6 +113,10 @@ export const api = {
   quadcastStatus: () => invoke<QuadcastStatus>("quadcast_status"),
   quadcastSetConfig: (config: QuadcastConfig) => invoke<void>("quadcast_set_config", { config }),
   onQuadcastStatus: (cb: (s: QuadcastStatus) => void) => listen<QuadcastStatus>("quadcast-status", (e) => cb(e.payload)),
+  /** While on, the backend emits `quadcast-frame` about ten times a second. */
+  quadcastPreview: (on: boolean) => invoke<void>("quadcast_preview", { on }),
+  /** The colours the LEDs show right now: 108 [r, g, b], by LED index, mute override included. */
+  onQuadcastFrame: (cb: (leds: number[][]) => void) => listen<number[][]>("quadcast-frame", (e) => cb(e.payload)),
   listPresets: () => invoke<string[]>("list_presets"),
   savePreset: (name: string, chain: FilterCfg[]) => invoke<void>("save_preset", { name, chain }),
   loadPreset: (name: string) => invoke<FilterCfg[]>("load_preset", { name }),
