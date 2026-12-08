@@ -1,7 +1,8 @@
 use crate::audio::{self, engine, engine::EngineHandle, Devices};
 use crate::dsp::{self, FilterCfg};
+use crate::quadcast;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
@@ -15,7 +16,16 @@ pub struct AppState {
     mute: Arc<AtomicBool>,
     /// The Auto-tune wizard is running: the virtual cable stays silent (see `engine::run`).
     tune: Arc<AtomicBool>,
+    /// Peak of the processed signal for the QuadCast voice-reactive lighting (see `engine::run`).
+    level: Arc<AtomicU32>,
+    pub quadcast: quadcast::Controller,
     pub close_to_tray: AtomicBool,
+}
+
+/// Starts the QuadCast LED thread; it idles until it is given an effect.
+pub fn start_quadcast(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.quadcast.start(app.clone(), state.mute.clone(), state.tune.clone(), state.level.clone());
 }
 
 #[tauri::command]
@@ -163,7 +173,7 @@ pub fn start_engine(
     if let Some(old) = slot.take() {
         old.stop();
     }
-    *slot = Some(engine::start(app, input, output, chain, state.mute.clone(), state.tune.clone())?);
+    *slot = Some(engine::start(app, input, output, chain, state.mute.clone(), state.tune.clone(), state.level.clone())?);
     Ok(())
 }
 
@@ -199,6 +209,18 @@ pub fn set_mute(state: State<AppState>, mute: bool) {
 #[tauri::command]
 pub fn set_tune(state: State<AppState>, on: bool) {
     state.tune.store(on, Ordering::Relaxed);
+}
+
+#[tauri::command]
+pub fn quadcast_status(state: State<AppState>) -> quadcast::Status {
+    state.quadcast.status()
+}
+
+/// Live-applies the lighting. Pushed on every UI change and once at startup, so the LEDs follow the saved config even
+/// while the window stays hidden in the tray.
+#[tauri::command]
+pub fn quadcast_set_config(state: State<AppState>, config: quadcast::Config) {
+    state.quadcast.set_config(config);
 }
 
 fn preset_path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {

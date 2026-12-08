@@ -1,5 +1,15 @@
 import { create } from "zustand";
-import { api, type Devices, type Meter, type NvidiaGpu, type NvidiaInstallProgress, type NvidiaStatus } from "./api";
+import {
+  api,
+  QUADCAST_EFFECTS,
+  type Devices,
+  type Meter,
+  type NvidiaGpu,
+  type NvidiaInstallProgress,
+  type NvidiaStatus,
+  type QuadcastConfig,
+  type QuadcastStatus,
+} from "./api";
 import { FILTERS, defaultChain, makeFilter, type FilterCfg, type FilterKind, type ParamValue } from "./filters/schema";
 import { normalizeChain, signature } from "./filters/chain";
 
@@ -17,6 +27,44 @@ interface Saved {
   /** The preset the chain was last loaded from or saved as, and what it looked like then (see `signature`). */
   activePreset: string | null;
   presetBaseline: string | null;
+  /** QuadCast 2 S lighting. Pushed to the backend at startup, so it applies even while the window is hidden. */
+  quadcast: QuadcastConfig;
+}
+
+export type Tab = "filters" | "quadcast";
+
+const defaultQuadcast = (): QuadcastConfig => ({
+  effect: "off",
+  upper: "#2ee6d6",
+  lower: "#2ee6d6",
+  link: true,
+  brightness: 100,
+  speed: 50,
+  muteIndicator: true,
+});
+
+/** Makes whatever was saved safe to use: unknown effects, malformed colours and out-of-range numbers fall back to the defaults. */
+export function normalizeQuadcast(raw: unknown): QuadcastConfig {
+  const d = defaultQuadcast();
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const colour = (v: unknown, fallback: string) => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v : fallback);
+  const percent = (v: unknown, fallback: number) => {
+    // Number("") and Number("  ") are 0, which is a value, not a missing one.
+    const n = typeof v === "number" || (typeof v === "string" && v.trim() !== "") ? Number(v) : NaN;
+    return Number.isNaN(n) ? fallback : Math.round(Math.min(100, Math.max(0, n)));
+  };
+  const effect = QUADCAST_EFFECTS.find((e) => e === r.effect) ?? d.effect;
+  const upper = colour(r.upper, d.upper);
+  const link = r.link === undefined ? d.link : Boolean(r.link);
+  return {
+    effect,
+    upper,
+    lower: link ? upper : colour(r.lower, d.lower),
+    link,
+    brightness: percent(r.brightness, d.brightness),
+    speed: percent(r.speed, d.speed),
+    muteIndicator: r.muteIndicator === undefined ? d.muteIndicator : Boolean(r.muteIndicator),
+  };
 }
 
 /** What "Undo" restores after loading a preset or resetting. */
@@ -38,10 +86,11 @@ const loadSaved = (): Saved => {
     nvidiaPromptDismissed: false,
     activePreset: null,
     presetBaseline: null,
+    quadcast: defaultQuadcast(),
   };
   try {
     const s = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "");
-    if (Array.isArray(s.chain)) return { ...fresh, ...s };
+    if (Array.isArray(s.chain)) return { ...fresh, ...s, quadcast: normalizeQuadcast(s.quadcast) };
   } catch {
     /* first run or corrupt data */
   }
@@ -70,8 +119,13 @@ interface State extends Saved {
   nvidiaError: string | null;
   /** Whether the Auto-tune wizard is open. */
   tuneOpen: boolean;
+  tab: Tab;
+  quadcastStatus: QuadcastStatus;
 
   init: () => Promise<void>;
+  setTab: (tab: Tab) => void;
+  /** Changes the QuadCast lighting and applies it to the mic right away. */
+  setQuadcast: (patch: Partial<QuadcastConfig>) => void;
   openTune: () => void;
   closeTune: () => void;
   installCable: () => Promise<void>;
@@ -111,12 +165,27 @@ interface State extends Saved {
 
 export const useStore = create<State>((set, get) => {
   const persist = () => {
-    const { input, output, chain, closeToTray, autostartDefaulted, nvidiaPromptDismissed, activePreset, presetBaseline } = get();
+    const { input, output, chain, closeToTray, autostartDefaulted, nvidiaPromptDismissed, activePreset, presetBaseline, quadcast } =
+      get();
     localStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify({ input, output, chain, closeToTray, autostartDefaulted, nvidiaPromptDismissed, activePreset, presetBaseline }),
+      JSON.stringify({
+        input,
+        output,
+        chain,
+        closeToTray,
+        autostartDefaulted,
+        nvidiaPromptDismissed,
+        activePreset,
+        presetBaseline,
+        quadcast,
+      }),
     );
   };
+
+  /** The QuadCast tab only exists while the mic is plugged in; if it goes away while open, fall back to Filters. */
+  const onQuadcastStatus = (quadcastStatus: QuadcastStatus) =>
+    set((s) => ({ quadcastStatus, tab: !quadcastStatus.connected && s.tab === "quadcast" ? "filters" : s.tab }));
 
   const setChain = (chain: FilterCfg[]) => {
     set({ chain });
@@ -162,6 +231,23 @@ export const useStore = create<State>((set, get) => {
     nvidiaInstall: null,
     nvidiaError: null,
     tuneOpen: false,
+    tab: "filters",
+    quadcastStatus: { connected: false, controlling: false, error: null },
+
+    setTab: (tab) => set({ tab }),
+    setQuadcast: (patch) => {
+      const prev = get().quadcast;
+      const quadcast = { ...prev, ...patch };
+      // Linked zones share one colour: whichever was just changed wins, and turning the link on copies the top one.
+      if (quadcast.link && patch.lower !== undefined && patch.upper === undefined && patch.link === undefined) {
+        quadcast.upper = quadcast.lower;
+      } else if (quadcast.link) {
+        quadcast.lower = quadcast.upper;
+      }
+      set({ quadcast });
+      persist();
+      api.quadcastSetConfig(quadcast).catch(fail);
+    },
 
     openTune: () => set({ tuneOpen: true }),
     closeTune: () => set({ tuneOpen: false }),
@@ -223,6 +309,10 @@ export const useStore = create<State>((set, get) => {
         set({ error, preview: false });
       });
       await api.onNvidiaInstall((p) => get().nvidiaInstall && set({ nvidiaInstall: p }));
+      await api.onQuadcastStatus(onQuadcastStatus);
+      // Hand the saved lighting to the backend before anything else, so the mic follows it from login on.
+      await api.quadcastSetConfig(get().quadcast).catch(fail);
+      await api.quadcastStatus().then(onQuadcastStatus).catch(fail);
       await Promise.all([
         get().refreshDevices(),
         get().refreshPresets(),

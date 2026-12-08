@@ -388,6 +388,37 @@ button.link:hover:not(:disabled) { box-shadow: none; text-decoration: underline;
 .tune-name input { width: 100%; }
 .tune-name + .tune-hint { margin-top: 6px; }
 
+/* ---------- tabs (only shown while a QuadCast 2 S is connected) ---------- */
+.tabs { flex: none; display: flex; gap: 4px; padding: 0 40px 0 28px; border-bottom: 1px solid var(--line); }
+.tabs button {
+  height: 36px; padding: 0 12px; color: var(--dim); background: none; border: 0; border-bottom: 2px solid transparent;
+  border-radius: 0; margin-bottom: -1px;
+}
+.tabs button:hover:not(:disabled) { color: var(--text); box-shadow: none; }
+.tabs button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+
+/* ---------- QuadCast 2 S tab (components/QuadcastTab.tsx) ---------- */
+.qc-status { display: flex; align-items: center; gap: 10px; color: var(--dim); }
+.qc-status.error { color: var(--danger); }
+.qc-status.live { color: var(--text); }
+.qc-grid { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 20px; align-items: start; }
+.qc-controls { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.qc-mic { width: 100%; max-width: 200px; height: auto; justify-self: center; transition: opacity 0.2s; }
+.qc-effects { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-top: 10px; }
+.qc-hint { margin: 10px 0 0; color: var(--dim); }
+.qc-options { display: flex; flex-direction: column; gap: 16px; }
+.qc-options .params { margin-top: 0; }
+.qc-colours { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px 28px; }
+.qc-colour { display: flex; flex-direction: column; gap: 8px; }
+.qc-colour-row { display: flex; align-items: center; gap: 10px; }
+.qc-colour code { color: var(--dim); font: 12px var(--font-mono, "Cascadia Mono", Consolas, monospace); }
+input[type="color"] { width: 44px; padding: 3px; cursor: pointer; }
+input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 2px; }
+.qc-switch { display: flex; align-items: center; gap: 10px; min-height: 32px; cursor: pointer; }
+.qc-switch span { display: flex; flex-direction: column; }
+.qc-switch small { color: var(--faint); font-size: 11px; }
+
 /* ---------- toast (sits just above the levels footer) ---------- */
 .toast {
   position: absolute; bottom: calc(100% + 12px); left: 50%; translate: -50% 0; z-index: 15;
@@ -405,6 +436,7 @@ button.link:hover:not(:disabled) { box-shadow: none; text-decoration: underline;
 @media (max-width: 860px) {
   .app { padding-left: 20px; padding-right: 20px; }
   .toolbar { padding: 8px 32px 8px 20px; }
+  .tabs { padding: 0 32px 0 20px; }
   .devices { gap: 12px; }
   .devices .btn-text { display: none; }
   .devices > button { width: 32px; padding: 0; justify-content: center; }
@@ -413,8 +445,15 @@ button.link:hover:not(:disabled) { box-shadow: none; text-decoration: underline;
 }
 @media (max-width: 760px) {
   .toolbar { flex-wrap: wrap; }
+  .qc-grid { grid-template-columns: minmax(0, 1fr); }
+  .qc-effects { grid-template-columns: repeat(3, 1fr); }
+  .qc-mic { grid-row: 1; max-width: 120px; }
 }
 @media (max-height: 640px) {
+  .tabs button { height: 30px; }
+  .qc-mic { max-width: 96px; }
+  .qc-controls { gap: 12px; }
+  .qc-grid { gap: 12px; }
   .app { padding-top: 12px; gap: 12px; }
   .panel { padding: 12px; }
   .devices label { gap: 6px; }

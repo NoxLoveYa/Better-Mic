@@ -10,7 +10,7 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
@@ -172,13 +172,14 @@ pub fn start(
     chain: Vec<FilterCfg>,
     mute: Arc<AtomicBool>,
     tune: Arc<AtomicBool>,
+    level: Arc<AtomicU32>,
 ) -> Result<EngineHandle, String> {
     let (tx, rx) = mpsc::channel();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
     let join = thread::spawn(move || match build(&app, input.as_deref(), output.as_deref()) {
         Ok(io) => {
             let _ = ready_tx.send(Ok(()));
-            run(app, io, chain, rx, mute, tune);
+            run(app, io, chain, rx, mute, tune, level);
         }
         Err(e) => {
             let _ = ready_tx.send(Err(e));
@@ -311,7 +312,17 @@ impl Level {
 
 /// `tune` is set while the Auto-tune wizard runs: the virtual cable gets silence (so the shout and the typing never reach
 /// Discord or OBS), mute is ignored, and preview still plays the processed signal.
-fn run(app: AppHandle, mut io: Io, cfg: Vec<FilterCfg>, rx: mpsc::Receiver<Msg>, mute: Arc<AtomicBool>, tune: Arc<AtomicBool>) {
+/// `level` feeds the QuadCast voice-reactive lighting: the largest linear peak of the processed signal (silent while
+/// muted) since the LED thread last read it, as f32 bits. Non-negative floats order like their bits, so `fetch_max` works.
+fn run(
+    app: AppHandle,
+    mut io: Io,
+    cfg: Vec<FilterCfg>,
+    rx: mpsc::Receiver<Msg>,
+    mute: Arc<AtomicBool>,
+    tune: Arc<AtomicBool>,
+    level: Arc<AtomicU32>,
+) {
     let mut chain = Chain::default();
     chain.apply(cfg);
 
@@ -361,8 +372,12 @@ fn run(app: AppHandle, mut io: Io, cfg: Vec<FilterCfg>, rx: mpsc::Receiver<Msg>,
             chain.process(&mut frame);
             lproc.add(&frame);
             let tuning = tune.load(Ordering::Relaxed);
-            if mute.load(Ordering::Relaxed) && !tuning {
+            let muted = mute.load(Ordering::Relaxed) && !tuning;
+            if muted {
                 frame.fill(0.0);
+            } else {
+                let peak = frame.iter().fold(0f32, |m, s| m.max(s.abs()));
+                level.fetch_max(peak.to_bits(), Ordering::Relaxed);
             }
             // The Out meter shows what the cable really gets, so a silent cable (tuning) is never hidden.
             let sent: &[f32] = if tuning { &silence } else { &frame };

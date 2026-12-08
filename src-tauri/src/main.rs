@@ -3,11 +3,12 @@
 mod audio;
 mod commands;
 mod dsp;
+mod quadcast;
 
 use std::sync::atomic::Ordering;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 fn show_main(app: &AppHandle) {
@@ -49,6 +50,7 @@ fn main() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            commands::start_quadcast(app.handle());
 
             // The window starts hidden; a login launch stays in the tray, a manual one shows it.
             if !commands::launched_at_startup() {
@@ -80,11 +82,19 @@ fn main() {
             commands::set_preview,
             commands::set_mute,
             commands::set_tune,
+            commands::quadcast_status,
+            commands::quadcast_set_config,
             commands::list_presets,
             commands::save_preset,
             commands::load_preset,
             commands::delete_preset,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Better Mic");
+        .build(tauri::generate_context!())
+        .expect("error while building Better Mic")
+        .run(|app, event| {
+            // Let go of the mic so it goes back to its own lighting.
+            if let RunEvent::Exit = event {
+                app.state::<commands::AppState>().quadcast.shutdown();
+            }
+        });
 }

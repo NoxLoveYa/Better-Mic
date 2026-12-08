@@ -42,6 +42,31 @@ export interface NvidiaInstallProgress {
   total: number;
 }
 
+export const QUADCAST_EFFECTS = ["off", "solid", "breathing", "rainbow", "wave", "voice"] as const;
+export type QuadcastEffect = (typeof QUADCAST_EFFECTS)[number];
+
+export interface QuadcastConfig {
+  effect: QuadcastEffect;
+  /** "#rrggbb"; `upper` is the top zone colour and `lower` the bottom zone colour (names kept for saved configs). */
+  upper: string;
+  lower: string;
+  /** UI only: keep the bottom colour equal to the top one. */
+  link: boolean;
+  /** 0..100 */
+  brightness: number;
+  /** 0..100, for the animated effects */
+  speed: number;
+  /** Show solid red while Better Mic's mute is on. */
+  muteIndicator: boolean;
+}
+
+export interface QuadcastStatus {
+  connected: boolean;
+  /** Frames are being sent and acknowledged. */
+  controlling: boolean;
+  error: string | null;
+}
+
 export const api = {
   listDevices: () => invoke<Devices>("list_devices"),
   installVbCable: () => invoke<void>("install_vbcable"),
@@ -62,6 +87,9 @@ export const api = {
   setMute: (mute: boolean) => invoke<void>("set_mute", { mute }),
   /** While on, the virtual cable stays silent and the meters and preview see the processed signal (Auto-tune wizard). */
   setTune: (on: boolean) => invoke<void>("set_tune", { on }),
+  quadcastStatus: () => invoke<QuadcastStatus>("quadcast_status"),
+  quadcastSetConfig: (config: QuadcastConfig) => invoke<void>("quadcast_set_config", { config }),
+  onQuadcastStatus: (cb: (s: QuadcastStatus) => void) => listen<QuadcastStatus>("quadcast-status", (e) => cb(e.payload)),
   listPresets: () => invoke<string[]>("list_presets"),
   savePreset: (name: string, chain: FilterCfg[]) => invoke<void>("save_preset", { name, chain }),
   loadPreset: (name: string) => invoke<FilterCfg[]>("load_preset", { name }),
