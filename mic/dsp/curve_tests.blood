@@ -1,0 +1,58 @@
+namespace mic.dsp
+
+/// How much a chain of one filter changes a steady tone, after two seconds; or a square wave, whose samples all have
+/// the same level.
+priv fn change(f: Filter, hz: f32, level: f32, square: bool) -> f32 needs { Data, mic.win.Win, mic.win.Call } {
+    let c = Chain.new()
+    c.apply([f.clone()])
+    let before: f32 = 0.0
+    let after: f32 = 0.0
+    let t: u64 = 0
+    for n in 0..200u64 {
+        let x: Vec<f32> = []
+        for _ in 0..FRAME {
+            let y = std.f32.sin(std.f32.TAU * hz * (t % 48000).to_f32() / RATE)
+            x.push(from_db(level) * (if !square { y } else if y < 0.0 { -1.0 } else { 1.0 }))
+            t += 1
+        }
+        if n >= 150 { for v in x { before += v * v } }
+        c.run(mut x)
+        if n >= 150 { for v in x { after += v * v } }
+    }
+    assert c.levels().len() == 1
+    10.0 * std.f32.log10(std.f32.max(after, 1e-20) / before)
+}
+
+test "the lines show what the filters do" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        for kind in [Kind.Gain, .Limiter, .Compressor, .Upward, .Expander] {
+            let f = Filter.new(kind, "a")
+            if kind == .Gain { f.set("gain", .Number { n: 6.0 }) } else { f.set("output_gain", .Number { n: 3.0 }) }
+            for level in [-50.0f32, -30.0, -12.0, -3.0] {
+                assert std.f32.abs(level + change(f, 1000.0, level, true) - (f.answer(level, false) ?? 0.0)) < 0.05
+            }
+        }
+        let gate = Filter.new(.Gate, "a")
+        assert std.f32.abs(change(gate, 1000.0, -20.0, true)) < 0.05 && change(gate, 1000.0, -29.0, true) < -60.0
+        assert gate.answer(-20.0, false) == .Some(-20.0) && gate.answer(-29.0, false) == .Some(-120.0) && gate.answer(-29.0, true) == .Some(-29.0)
+        assert Filter.new(.Delay, "a").answer(-3.0, false) is .None
+    } }
+}
+
+test "the tones are those of the filters" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        let eq = Filter.new(.Eq, "a")
+        eq.set("low", .Number { n: 6.0 })
+        eq.set("mid", .Number { n: -12.0 })
+        eq.set("high", .Number { n: 4.0 })
+        let hz: [f32; 5] = [60.0, 400.0, 2000.0, 6000.0, 12000.0]
+        let line = eq.tones(hz, 50.0) ?? []
+        for i in 0..5u64 { assert std.f32.abs(change(eq, hz[i], -30.0, false) - line[i]) < 0.05 }
+        let hum = Filter.new(.Dehum, "a")
+        hum.set("frequency", .Text { t: "60" })
+        let line = hum.tones([60.0, 90.0, 240.0, 1000.0], 50.0) ?? []
+        assert line[0] < -40.0 && line[2] < -40.0 && line[1] > -1.0 && line[3] > -0.1
+        assert (Filter.new(.Dehum, "a").tones([50.0], 50.0) ?? [0.0])[0] < -40.0
+        assert Filter.new(.Gain, "a").tones([50.0], 50.0) is .None
+    } }
+}

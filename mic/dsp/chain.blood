@@ -11,6 +11,8 @@ struct Slot {
     line: Vec<Line>
     hum: Vec<Dehum>
     noise: Vec<Denoise>
+    /// The loudest sample after it since this was last asked.
+    peak: f32 = 0.0
 }
 
 pub struct Chain {
@@ -110,5 +112,22 @@ pub fn Chain.run(mut c: Chain, mut x: [f32]) needs { mic.win.Win, mic.win.Call }
             .Delay => c.slots[i].line[0].run(mut x)
             .Polarity => { for k in 0..x.len { x[k] = -x[k] } }
         }
+        let peak = c.slots[i].peak
+        for v in x { peak = std.f32.max(peak, std.f32.abs(v)) }
+        c.slots[i].peak = peak
     }
+}
+/// The level behind a filter, in dB.
+@derive(Eq, Show)
+pub struct Behind { pub id: str, pub peak: f32 }
+
+/// The loudest behind each filter that is on, since this was last asked.
+pub fn Chain.levels(mut c: Chain) -> Vec<Behind> {
+    let out: Vec<Behind> = []
+    for i in 0..c.slots.len() {
+        if !c.slots[i].on { continue }
+        out.push(Behind { id: c.slots[i].id.clone(), peak: std.f32.max(20.0 * std.f32.log10(c.slots[i].peak), -120.0) })
+        c.slots[i].peak = 0.0
+    }
+    out
 }

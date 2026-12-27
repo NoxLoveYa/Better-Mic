@@ -1,0 +1,56 @@
+/// What a filter does to a level or to a pitch, as a line to draw. It comes from the numbers the filter itself works with.
+namespace mic.dsp
+
+/// The level that comes out of a filter for a steady level that goes in, both in dB; none for a filter that does not go by
+/// the level. A gate has two answers: `open` is whether it was open before.
+pub fn Filter.answer(f: Filter, level: f32, open: bool) -> Option<f32> {
+    let l = Level.new(f.kind)
+    l.set(f)
+    match f.kind {
+        .Gain => .Some(level + f.f("gain", 0.0))
+        .Limiter => .Some(std.f32.min(level, f.f("threshold", -6.0)))
+        .Gate => .Some(if level >= l.from || (open && level >= l.until) { level } else { -120.0 })
+        .Compressor => .Some(level + l.out - std.f32.max(level - l.from, 0.0) * (1.0 - 1.0 / l.ratio))
+        .Upward => .Some(level + l.out + std.f32.min(std.f32.max(l.from - level, 0.0) * (1.0 - 1.0 / l.ratio), 30.0))
+        .Expander => .Some(level + l.out - std.f32.min(std.f32.max(l.from - level, 0.0) * (l.ratio - 1.0), 60.0))
+        _ => .None
+    }
+}
+
+/// How much louder a filter makes each of these pitches, in dB; none for a filter that treats all the same.
+/// `base` is the mains frequency a hum filter works at when it looks for it by itself.
+pub fn Filter.tones(f: Filter, hz: [f32], base: f64) -> Option<Vec<f32>> {
+    let parts: Vec<([f64; 3], [f64; 3])> = []
+    match f.kind {
+        .Eq => {
+            let e = Eq3.new()
+            e.set(f)
+            for q in [e.low, e.mid, e.high] { parts.push(([q.b0.to_f64(), q.b1.to_f64(), q.b2.to_f64()], [1.0, q.a1.to_f64(), q.a2.to_f64()])) }
+        }
+        .Dehum => {
+            let d = Dehum.new()
+            d.base = base
+            d.set(f)
+            for i in 0..d.count {
+                let n = d.notches[i]
+                parts.push(([n.b0, n.b1, n.b0], [1.0, n.a1, n.a2]))
+            }
+        }
+        _ => { return .None }
+    }
+    let out: Vec<f32> = []
+    for h in hz {
+        let w = std.f64.TAU * h.to_f64() / 48000.0
+        let square: f64 = 1.0
+        for (b, a) in parts { square *= size(b, w) / std.f64.max(size(a, w), 1e-30) }
+        out.push((10.0 * std.f64.log10(std.f64.max(square, 1e-12))).to_f32())
+    }
+    .Some(out)
+}
+
+/// The square of the size of c0 + c1 z^-1 + c2 z^-2 on the unit circle.
+priv fn size(c: [f64; 3], w: f64) -> f64 {
+    let re = c[0] + c[1] * std.f64.cos(w) + c[2] * std.f64.cos(2.0 * w)
+    let im = c[1] * std.f64.sin(w) + c[2] * std.f64.sin(2.0 * w)
+    re * re + im * im
+}

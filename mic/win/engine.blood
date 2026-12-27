@@ -41,6 +41,8 @@ pub struct News {
     pub heard: Level = Level {}
     /// After the filters, whatever happens to it then.
     pub filtered: Level = Level {}
+    /// Behind each filter that is on, in their order.
+    pub behind: Vec<mic.dsp.Behind> = []
     /// What the cable gets: silence while muted or tuning.
     pub sent: Level = Level {}
     /// Counts the levels, so that a reader knows a new one.
@@ -455,6 +457,7 @@ fn State.turn(mut s: State, mut io: Io, w: Work) -> str needs { Win, Call } {
         let heard = s.heard.take()
         let filtered = s.filtered.take()
         let sent = s.sent.take()
+        let behind = s.chain.levels()
         let waiting = io.out.waiting()
         let load = s.busy.to_f32() / (std.num.max(s.frames, 1) * 10000000).to_f32()
         s.busy = 0
@@ -464,6 +467,7 @@ fn State.turn(mut s: State, mut io: Io, w: Work) -> str needs { Win, Call } {
             n.heard = heard
             n.filtered = filtered
             n.sent = sent
+            n.behind = behind.clone()
             n.waiting = waiting
             n.missed = missed
             n.load = load
