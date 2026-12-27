@@ -214,6 +214,9 @@ fn State.listen(mut s: State, on: bool) {
 
 fn State.runs(s: State) -> bool { s.news.run == .On }
 
+/// Whether there is something to stop. After a failure there is not: it can only be tried again.
+fn State.is_on(s: State) -> bool { s.wanted && !(s.news.run is .Failed { .. } && s.tries == 0) }
+
 fn State.start(mut s: State, mut k: buk.Kit<Do>) {
     let from = s.microphone()
     let to = s.target()

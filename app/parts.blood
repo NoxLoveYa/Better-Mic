@@ -115,8 +115,9 @@ fn strip(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
                 text: if wide { if s.muted { "Unmute" } else { "Mute" } } else { "" }, icon: own_icon(if s.muted { MIC_OFF } else { MIC }), on: .Sheet, disabled: !runs
                 tip: if !runs { "Start it first" } else if s.muted { "Others hear nothing. Unmute" } else { "Others hear nothing until you unmute" }
             }, .Mute)
-            let on = s.wanted
-            buk.button(k, mut v, "power", buk.Button { text: if on { "Stop" } else { "Start" }, icon: own_icon(if on { STOP } else { POWER }), kind: if on { .Plain } else { .Main }, on: .Sheet }, .Power { on: !on })
+            let failed = s.news.run is .Failed { .. } && s.tries == 0
+            let on = s.is_on()
+            buk.button(k, mut v, "power", buk.Button { text: if on { "Stop" } else if failed { "Try again" } else { "Start" }, icon: own_icon(if on { STOP } else { POWER }), kind: if on { .Plain } else { .Main }, on: .Sheet }, .Power { on: !on })
         }
     }
 }

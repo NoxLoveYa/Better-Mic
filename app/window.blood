@@ -52,7 +52,7 @@ priv fn app_settings(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
             buk.setting(k, mut v, "presets", buk.Setting { title: "Presets", text: "Each is a small file that you can share." }) { mut v => buk.button(k, mut v, "open", buk.Button { text: "Open folder", small: true }, .Open { what: "presets" }) }
         }
         buk.setting_group(k, mut v, "about", "About") { mut v =>
-            buk.setting(k, mut v, "version", buk.Setting { title: "Better Mic $VERSION", text: "Free and open source.", link: .Some(("See it on GitHub", .Open { what: "https://github.com/NoxLoveYa/Better-Mic" })) }) { mut _v => () }
+            buk.setting(k, mut v, "version", buk.Setting { title: "Better Mic $VERSION", text: "Free. Its code is public.", link: .Some(("See it on GitHub", .Open { what: "https://github.com/NoxLoveYa/Better-Mic" })) }) { mut _v => () }
         }
     }
 }

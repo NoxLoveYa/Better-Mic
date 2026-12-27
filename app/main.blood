@@ -98,7 +98,7 @@ fn State.tray(s: State) -> buk.desktop.TrayModel {
         .Command { id: "show", text: "Show $NAME" }
         .Separator
         .Check { id: "mute", text: "Mute", checked: s.muted, enabled: s.runs() }
-        .Command { id: "power", text: if s.wanted { "Stop" } else { "Start" } }
+        .Command { id: "power", text: if s.is_on() { "Stop" } else { "Start" } }
         .Separator
         .Command { id: "quit", text: "Quit" }
     ] }
@@ -179,7 +179,7 @@ fn run(h: Home, at_login: bool) -> bool needs { std.sys.Host, std.sys.Threads, u
                 match id {
                     "quit" => cmds.quit()
                     "mute" => update(mut s, mut k, .Mute)
-                    "power" => update(mut s, mut k, .Power { on: !s.wanted })
+                    "power" => update(mut s, mut k, .Power { on: !s.is_on() })
                     _ => show(mut w)
                 }
             } else { show(mut w) }
@@ -189,7 +189,7 @@ fn run(h: Home, at_login: bool) -> bool needs { std.sys.Host, std.sys.Threads, u
         // This comes right after what the user did, too.
         carry_out(mut s, mut k, h, e, l, mut f)
         let model = s.tray()
-        let words = "${model.tooltip} ${s.wanted}"
+        let words = "${model.tooltip} ${s.is_on()}"
         if words != c.tray {
             c.tray = words
             tray.set(move model)
@@ -218,7 +218,7 @@ priv fn turn(mut s: State, mut k: buk.Kit<Do>, mut c: Clock, h: Home, e: mic.win
     if gpu is .Some(g) { s.gpu = g.clone() }
     if devices is .Some(d) { s.finds(mut k, d) }
     let news = e.read()
-    if (news.run is .Failed { why }) && std.text.starts_with(why, "Another app") && old_one_runs() {
+    if (news.run is .Failed { why }) && std.text.contains(why, "Another app") && old_one_runs() {
         news.run = .Failed { why: "The Better Mic from before still runs. Quit it with its icon beside the clock, then try again." }
     }
     s.hears(mut k, news, now)

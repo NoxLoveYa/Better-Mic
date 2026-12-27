@@ -1,0 +1,28 @@
+name: check
+
+on: [push, pull_request]
+
+jobs:
+  check:
+    runs-on: windows-latest
+    env:
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+      - name: Blood 0.0.24
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.0.24 -R anomalyco/blood -p blood-0.0.24-windows-x86_64.zip -p SHA256SUMS.txt -D $env:RUNNER_TEMP
+          $zip = "$env:RUNNER_TEMP\blood-0.0.24-windows-x86_64.zip"
+          $sum = (Select-String "$env:RUNNER_TEMP\SHA256SUMS.txt" -Pattern 'windows-x86_64.zip').Line.Split(' ')[0]
+          if ((Get-FileHash $zip).Hash -ne $sum) { throw 'The download is not what the release says.' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          (Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1).DirectoryName >> $env:GITHUB_PATH
+      - run: blood pkg fetch
+      - run: blood check app
+      - run: blood test mic --timeout 240
+      - run: blood test app --timeout 240
+      - run: .\build.ps1 -NoSetup
+        shell: powershell
