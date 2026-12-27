@@ -59,8 +59,9 @@ came out of "CABLE Output", ten times in turn:
 | 5 kHz | 36 to 58 dB, 0.3 dB too quiet | 51 to 61 dB, at the right level |
 | 12 kHz | 25 to 45 dB, 1.7 to 2 dB too quiet | 41 to 53 dB, at the right level |
 
-The 28 dB are a gap in the sound: that machine shares its processor with others. 1.0.0 had such gaps too, in 2 of 9 turns, until
-the wait at an output grew before it ran empty and not after.
+The 28 dB are a gap in the sound: that machine shares its processor with others. 1.0.0 had such gaps too, in 2 of 9 turns.
+Since the wait at an output grows before it runs empty and not after, 20 turns had none in the tones; in one of them 13 ms were
+missing just before. So on a PC that is this short of time a gap stays possible.
 
 Each filter gives the same sound as before: over a recording of speech the difference is at least 105 dB below the signal, and
 seven of the eleven give the same to the last bit. `mic/dsp/golden_tests.blood` holds samples of the old output and
