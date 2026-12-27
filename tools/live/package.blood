@@ -1,0 +1,8 @@
+/// Drives the sound of Better Mic from the command line: lists the devices, runs the engine, measures what arrives.
+Package {
+    name: "live"
+    version: "1.0.0"
+    entry: "live.main"
+    ffi: .Some { value: Ffi {} }
+    deps: [Dep { name: "mic", allow_ffi: true }]
+}

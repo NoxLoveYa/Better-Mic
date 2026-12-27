@@ -1,0 +1,44 @@
+/// Plays a known sound on one device and records what arrives at another: how the tests of this package, and the
+/// comparison with older versions, listen to the real thing.
+namespace mic.win
+
+pub struct Heard {
+    /// What was recorded, at `rate`. It begins when the sound does.
+    pub sound: Vec<f32>
+    pub rate: u32
+    pub play_rate: u32
+    /// The output was opened in exclusive mode.
+    pub alone: bool
+}
+
+/// `to` is a microphone (`loopback` false), or an output whose mixer is recorded (true). `x` has the rate of `from`,
+/// which is 48 kHz when the device takes it.
+pub fn play_and_record(x: [f32], from: str, alone: bool, to: str, loopback: bool) -> Heard needs { Win, Call, std.sys.Threads } fails { Refused } {
+    let com = Win.com_start(0, MULTITHREADED) >= 0
+    let finder = finder()?
+    let device = find_device(finder, to, if loopback { OUT } else { IN })?
+    let port = open_shared(device, true, loopback)?
+    release(device)
+    let end = port.start()
+    let out = Sink.open(finder, from, alone, 0, x) catch { Refused { why } => {
+        port.close()
+        fail Refused { why }
+    } }
+    let t = std.perf.now_ns()
+    let heard = Heard { sound: [], rate: port.rate, play_rate: out.port.rate, alone: out.port.exclusive }
+    let bytes: Vec<u8> = []
+    // What was there before the sound.
+    let early: Vec<f32> = []
+    let _ = port.read(mut bytes, mut early)
+    let length = x.len * 1000000000 / out.port.rate.to_u64() + 100000000
+    while end >= 0 && std.perf.now_ns() - t < length {
+        let _ = Win.wait(port.event, 100)
+        end = port.read(mut bytes, mut heard.sound)
+    }
+    Sink.close(move out)
+    port.close()
+    release(finder)
+    if com { Win.com_end() }
+    if end < 0 { fail Refused { why: why(end) } }
+    heard
+}

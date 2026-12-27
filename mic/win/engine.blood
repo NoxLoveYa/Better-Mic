@@ -1,0 +1,554 @@
+/// The microphone through the filters to the virtual cable, and to the speakers when the user wants to hear it.
+///
+/// One thread takes what the microphone gives, runs the filters on it and hands it to the outputs (sink.blood). The
+/// window talks to it through a desk of wishes and reads what it says when it likes: nothing here waits for the window,
+/// and the window waits for nothing here. The effect of NVIDIA is loaded by a thread of its own.
+namespace mic.win
+
+/// Peak and mean level in dB, over the last 33 ms or so.
+@derive(Copy, Eq, Show)
+pub struct Level { pub peak: f32 = -120.0, pub rms: f32 = -120.0 }
+
+@derive(Eq, Show)
+pub enum Run {
+    Off
+    Starting
+    On
+    /// It stopped by itself or did not start.
+    Failed { why: str }
+}
+
+@derive(Eq, Show)
+pub enum Cleaner {
+    /// RNNoise does it, or nothing.
+    Own
+    Loading
+    Nvidia
+    /// RNNoise does it, because NVIDIA could not.
+    Refused { why: str }
+}
+
+/// What the engine says.
+@derive(Eq, Show)
+pub struct News {
+    pub run: Run = .Off
+    /// The device that sends and the one that is written to.
+    pub from: str = ""
+    pub to: str = ""
+    pub preview: bool = false
+    pub preview_failure: str = ""
+    /// The microphone.
+    pub heard: Level = Level {}
+    /// After the filters, whatever happens to it then.
+    pub filtered: Level = Level {}
+    /// What the cable gets: silence while muted or tuning.
+    pub sent: Level = Level {}
+    /// Counts the levels, so that a reader knows a new one.
+    pub turn: u64 = 0
+    /// Milliseconds the sound waits before the output.
+    pub waiting: f32 = 0.0
+    /// Samples the output asked for in vain.
+    pub missed: u64 = 0
+    /// Screen sharing cannot hear the cable.
+    pub alone: bool = false
+    pub cleaner: Cleaner = .Own
+    /// The share of its time the filters take, 0 to 1.
+    pub load: f32 = 0.0
+}
+
+struct Job { run: bool, from: str = "", to: str = "" }
+
+/// What the window and the loader want of the engine.
+struct Desk {
+    job: Option<Job> = .None
+    chain: Option<Vec<mic.dsp.Filter>> = .None
+    preview: Option<bool> = .None
+    quit: bool = false
+    loaded: Vec<(u64, Nv)> = []
+    refused: str = ""
+}
+
+/// What the engine wants of the loader.
+struct Orders { load: Vec<(u64, f32)> = [], drop: Vec<Nv> = [], quit: bool = false }
+
+/// Closed with `Engine.close`.
+pub linear struct Engine {
+    priv desk: std.sync.Shared<std.sync.Mutex<Desk>>
+    priv orders: std.sync.Shared<std.sync.Mutex<Orders>>
+    priv news: std.sync.Shared<std.sync.Mutex<News>>
+    priv mute: std.sync.Shared<std.sync.Atomic<bool>>
+    priv tune: std.sync.Shared<std.sync.Atomic<bool>>
+    priv voice: std.sync.Shared<std.sync.Atomic<u32>>
+    priv wake: u64
+    priv wake_loader: u64
+    priv thread: Option<std.sys.Thread<()>>
+    priv loader: Option<std.sys.Thread<()>>
+}
+
+priv linear struct Work {
+    desk: std.sync.Shared<std.sync.Mutex<Desk>>
+    orders: std.sync.Shared<std.sync.Mutex<Orders>>
+    news: std.sync.Shared<std.sync.Mutex<News>>
+    mute: std.sync.Shared<std.sync.Atomic<bool>>
+    tune: std.sync.Shared<std.sync.Atomic<bool>>
+    voice: std.sync.Shared<std.sync.Atomic<u32>>
+    wake: u64
+    wake_loader: u64
+    /// For the loader: where the SDK is looked for, and the PATH of the process.
+    loading: bool = false
+    folders: Vec<str> = []
+    path: str = ""
+}
+
+fn Work.release(move w: Work) {
+    let Work { desk, orders, news, mute, tune, voice, .. } = move w
+    std.sync.Shared.release_mutex(move desk)
+    std.sync.Shared.release_mutex(move orders)
+    std.sync.Shared.release_mutex(move news)
+    std.sync.Shared.release_atomic(move mute)
+    std.sync.Shared.release_atomic(move tune)
+    std.sync.Shared.release_atomic(move voice)
+}
+
+priv fn Work.share(w: Work) -> Work {
+    Work { desk: w.desk.share(), orders: w.orders.share(), news: w.news.share(), mute: w.mute.share(), tune: w.tune.share(), voice: w.voice.share(), wake: w.wake, wake_loader: w.wake_loader }
+}
+
+priv fn beside(move w: Work, name: str) -> Option<std.sys.Thread<()>> needs { Win, Call, mic.dsp.Data, std.sys.Env, std.sys.Fs, std.sys.Threads } {
+    match std.sys.Thread.spawn(move w, std.sys.Thread.Options { name: .Some(name.clone()) }, { move w => if w.loading { load(move w) } else { engine(move w) } }) {
+        .Ok(t) => .Some(move t)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            Work.release(move arg)
+            .None
+        }
+    }
+}
+
+/// Makes an engine that waits for `Engine.start`.
+pub fn Engine.open() -> Engine needs { Win, Call, mic.dsp.Data, std.sys.Env, std.sys.Fs, std.sys.Threads } {
+    let w = Work {
+        desk: std.sync.Shared.new_mutex<Desk>(Desk {})
+        orders: std.sync.Shared.new_mutex<Orders>(Orders {})
+        news: std.sync.Shared.new_mutex<News>(News {})
+        mute: std.sync.Shared.new_atomic(false)
+        tune: std.sync.Shared.new_atomic(false)
+        voice: std.sync.Shared.new_atomic<u32>(0)
+        wake: Win.event(0, 0, 0, 0)
+        wake_loader: Win.event(0, 0, 0, 0)
+    }
+    let a = w.share()
+    let b = w.share()
+    b.loading = true
+    b.folders = sdk_folders()
+    b.path = std.sys.Env.var_non_empty("PATH") ?? ""
+    let Work { desk, orders, news, mute, tune, voice, wake, wake_loader, .. } = move w
+    let thread = beside(move a, "mic-engine")
+    let loader = beside(move b, "mic-loader")
+    Engine { desk: move desk, orders: move orders, news: move news, mute: move mute, tune: move tune, voice: move voice, wake, wake_loader, thread: move thread, loader: move loader }
+}
+
+/// Starts the sound, or starts it again with other devices. An empty id is the one Windows uses.
+pub fn Engine.start(e: Engine, from: str, to: str) needs { Win } {
+    e.news.with_mutex { mut n => n.run = .Starting }
+    e.desk.with_mutex { mut d => d.job = .Some(Job { run: true, from: from.clone(), to: to.clone() }) }
+    let _ = Win.set_event(e.wake)
+}
+
+pub fn Engine.stop(e: Engine) needs { Win } {
+    e.desk.with_mutex { mut d => d.job = .Some(Job { run: false }) }
+    let _ = Win.set_event(e.wake)
+}
+
+/// The filters, from now on.
+pub fn Engine.chain(e: Engine, filters: [mic.dsp.Filter]) needs { Win } {
+    let copy = filters.to_vec()
+    e.desk.with_mutex { mut d => d.chain = .Some(copy) }
+    let _ = Win.set_event(e.wake)
+}
+
+/// Plays what the cable would get on the speakers too.
+pub fn Engine.preview(e: Engine, on: bool) needs { Win } {
+    e.desk.with_mutex { mut d => d.preview = .Some(on) }
+    let _ = Win.set_event(e.wake)
+}
+
+pub fn Engine.mute(e: Engine, on: bool) { e.mute.with { a => a.store(on, .Relaxed) } }
+
+/// While on, the cable gets silence, and mute does not count: the user speaks for the tuner alone.
+pub fn Engine.tune(e: Engine, on: bool) { e.tune.with { a => a.store(on, .Relaxed) } }
+
+pub fn Engine.read(e: Engine) -> News { e.news.with_mutex { mut n => n.clone() } }
+
+/// The loudest the voice was since this was last asked, 0 to 1 and above. Silence while muted.
+pub fn Engine.voice(e: Engine) -> f32 { std.f32.from_bits(e.voice.with { a => a.swap(0, .Relaxed) }) }
+
+/// For the lights: what they look at while the engine runs.
+pub fn Engine.voice_share(e: Engine) -> std.sync.Shared<std.sync.Atomic<u32>> { e.voice.share() }
+pub fn Engine.mute_share(e: Engine) -> std.sync.Shared<std.sync.Atomic<bool>> { e.mute.share() }
+pub fn Engine.tune_share(e: Engine) -> std.sync.Shared<std.sync.Atomic<bool>> { e.tune.share() }
+
+pub fn Engine.close(move e: Engine) needs { Win } {
+    let Engine { desk, orders, news, mute, tune, voice, wake, wake_loader, thread, loader } = move e
+    desk.with_mutex { mut d => d.quit = true }
+    let _ = Win.set_event(wake)
+    if move thread is .Some(t) { std.sys.Thread.join(move t) }
+    // The engine has said what is to be given back; only then the loader ends.
+    orders.with_mutex { mut o => o.quit = true }
+    let _ = Win.set_event(wake_loader)
+    if move loader is .Some(t) { std.sys.Thread.join(move t) }
+    let _ = Win.close(wake)
+    let _ = Win.close(wake_loader)
+    Work.release(Work { desk: move desk, orders: move orders, news: move news, mute: move mute, tune: move tune, voice: move voice, wake: 0, wake_loader: 0 })
+}
+
+/// Loads the effects of NVIDIA and gives them back.
+priv fn load(move w: Work) needs { Win, Call, std.sys.Fs } {
+    let known = false
+    while true {
+        let orders = w.orders.with_mutex { mut o => std.mem.replace(mut o, Orders { quit: o.quit }) }
+        for n in orders.drop { n.close() }
+        for (token, strength) in orders.load {
+            if !known {
+                known = true
+                let_find(w.folders, w.path)
+            }
+            let end: Result<Nv, str> = try { .Ok(open_nvidia(w.folders, strength)?) } catch { Refused { why } => .Err(why) }
+            w.desk.with_mutex { mut d => match end {
+                .Ok(n) => {
+                    d.loaded.push((token, n))
+                    d.refused = ""
+                }
+                .Err(why) => d.refused = why.clone()
+            } }
+            let _ = Win.set_event(w.wake)
+        }
+        if orders.quit { break }
+        if orders.load.len() == 0 && orders.drop.len() == 0 { let _ = Win.wait(w.wake_loader, 0xFFFF_FFFF) }
+    }
+    // What came too late for the engine.
+    let late = w.desk.with_mutex { mut d => std.mem.take(mut d.loaded) }
+    for (_, n) in late { n.close() }
+    Work.release(move w)
+}
+
+/// The sum for a `Level`.
+struct Sum { peak: f32 = 0.0, square: f32 = 0.0, n: u64 = 0 }
+
+fn Sum.add(mut s: Sum, x: [f32]) {
+    for v in x {
+        s.peak = std.f32.max(s.peak, std.f32.abs(v))
+        s.square += v * v
+    }
+    s.n += x.len
+}
+
+fn Sum.take(mut s: Sum) -> Level {
+    let l = Level { peak: mic.dsp.to_db(s.peak), rms: mic.dsp.to_db(std.f32.sqrt(s.square / std.num.max(s.n, 1).to_f32())) }
+    s = Sum {}
+    l
+}
+
+/// The sound while it runs.
+priv linear struct Io {
+    input: Port
+    out: Sink
+    preview: Option<Sink>
+}
+
+priv fn Io.close(move io: Io) needs { Win, Call } {
+    let Io { input, out, preview } = move io
+    input.close()
+    Sink.close(move out)
+    if move preview is .Some(p) { Sink.close(move p) }
+}
+
+priv fn open_io(finder: u64, from: str, to: str, wake: u64) -> Io needs { Win, Call, std.sys.Threads } fails { Refused } {
+    let device = find_device(finder, from, IN) catch { Refused { why } => fail Refused { why: "Microphone: $why" } }
+    let input = open_shared(device, true) catch { Refused { why } => {
+        release(device)
+        fail Refused { why: "Microphone: $why" }
+    } }
+    release(device)
+    let out = Sink.open(finder, to, is_cable(name_with(finder, to)), wake) catch { Refused { why } => {
+        input.close()
+        fail Refused { why: "Output: $why" }
+    } }
+    let end = input.start()
+    if end < 0 {
+        input.close()
+        Sink.close(move out)
+        fail Refused { why: "Microphone: ${why(end)}" }
+    }
+    Io { input, out: move out, preview: .None }
+}
+
+priv fn open_preview(finder: u64, cable: str, wake: u64) -> Sink needs { Win, Call, std.sys.Threads } fails { Refused } {
+    if default_id(finder, OUT) == cable {
+        fail Refused { why: "The Windows default output is the virtual cable itself. Set your speakers or headphones as the default output to listen." }
+    }
+    Sink.open(finder, "", false, wake)?
+}
+
+/// What the thread of the engine keeps between two turns.
+struct State {
+    chain: mic.dsp.Chain
+    filters: Vec<mic.dsp.Filter> = []
+    /// From the rate of the microphone to 48 kHz.
+    rate: mic.dsp.Resampler = mic.dsp.Resampler.none()
+    same: bool = true
+    /// The microphone has said nothing yet.
+    fresh: bool = true
+    /// Samples of the microphone in 10 ms.
+    tick: u64 = 480
+    raw: Vec<f32> = []
+    ready: Vec<f32> = []
+    bytes: Vec<u8> = []
+    frame: Vec<f32>
+    quiet: Vec<f32>
+    heard: Sum = Sum {}
+    filtered: Sum = Sum {}
+    sent: Sum = Sum {}
+    told: u64 = 0
+    busy: u64 = 0
+    frames: u64 = 0
+    cleaner: Cleaner = .Own
+}
+
+/// A new microphone: nothing of the old one is left.
+fn State.begin(mut s: State, rate: u32) {
+    s.rate = mic.dsp.Resampler.new(rate.to_f64(), 48000.0)
+    s.same = rate == 48000
+    s.fresh = true
+    s.tick = rate.to_u64() / 100
+    s.ready.clear()
+    s.heard = Sum {}
+    s.filtered = Sum {}
+    s.sent = Sum {}
+    s.busy = 0
+    s.frames = 0
+    s.told = std.perf.now_ns()
+}
+
+/// No sound any more: the effects of NVIDIA go back, and with them their memory on the GPU.
+fn State.end(mut s: State, w: Work, move run: Run) needs { Win, Call, mic.dsp.Data } {
+    s.chain.apply([])
+    s.cleaner = .Own
+    w.voice.with { a => a.store(0, .Relaxed) }
+    w.news.with_mutex { mut n => n = News { run, turn: n.turn + 1 } }
+}
+
+/// Tells the loader what the chain wants and what it has let go.
+fn State.order(mut s: State, w: Work) needs { Win } {
+    let drop = s.chain.drop_gone()
+    let load: Vec<(u64, f32)> = []
+    while s.chain.wants() is .Some(wish) { load.push(wish) }
+    if load.len() > 0 { s.cleaner = .Loading }
+    if !s.chain.asks_nvidia() { s.cleaner = .Own } else if s.chain.on_nvidia() { s.cleaner = .Nvidia }
+    if drop.len() == 0 && load.len() == 0 { return }
+    w.orders.with_mutex { mut o =>
+        for n in drop { o.drop.push(n) }
+        for l in load { o.load.push(l) }
+    }
+    let _ = Win.set_event(w.wake_loader)
+}
+
+priv fn switch_preview(mut io: Option<Io>, finder: u64, on: bool, w: Work) needs { Win, Call, std.sys.Threads } {
+    let failure = ""
+    let playing = false
+    match move std.mem.take(mut io) {
+        .Some(i) => {
+            let Io { input, out, preview } = move i
+            if move preview is .Some(old) { Sink.close(move old) }
+            let next: Option<Sink> = if on {
+                let end: Result<Sink, str> = try { .Ok(open_preview(finder, out.id, w.wake)?) } catch { Refused { why } => .Err(why) }
+                match move end {
+                    .Ok(p) => .Some(move p)
+                    .Err(why) => {
+                        failure = why
+                        .None
+                    }
+                }
+            } else { .None }
+            playing = next is .Some(_)
+            if move std.mem.replace(mut io, .Some(Io { input, out: move out, preview: move next })) is .Some(old) { Io.close(move old) }
+        }
+        .None => if on { failure = "Turn the microphone on first." }
+    }
+    w.news.with_mutex { mut n =>
+        n.preview = playing
+        n.preview_failure = failure.clone()
+    }
+}
+
+/// Puts a preview where none is.
+priv fn hold(mut place: Option<Sink>, move p: Sink) needs { Win, Call } {
+    if move std.mem.replace(mut place, .Some(move p)) is .Some(old) { Sink.close(move old) }
+}
+
+/// Runs what the microphone has given through the filters. Returns why the sound has to end, or nothing.
+fn State.turn(mut s: State, mut io: Io, w: Work) -> str needs { Win, Call } {
+    s.raw.clear()
+    let end = io.input.read(mut s.bytes, mut s.raw)
+    if end < 0 { return "Microphone: ${why(end)}" }
+    if s.fresh && s.raw.len() > 0 {
+        // Opening the outputs took a while, and what was said then would stay behind for good.
+        s.fresh = false
+        let old = s.raw.len() - std.num.min(s.raw.len(), s.tick)
+        for i in old..s.raw.len() { s.raw[i - old] = s.raw[i] }
+        s.raw.truncate(s.raw.len() - old)
+    }
+    if s.same { for v in s.raw { s.ready.push(v) } } else { s.rate.push(s.raw, mut s.ready) }
+
+    let at: u64 = 0
+    while s.ready.len() - at >= mic.dsp.FRAME {
+        for i in 0..mic.dsp.FRAME { s.frame[i] = s.ready[at + i] }
+        at += mic.dsp.FRAME
+        s.heard.add(s.frame)
+        let t = std.perf.now_ns()
+        s.chain.run(mut s.frame)
+        s.busy += std.perf.now_ns() - t
+        s.frames += 1
+        s.filtered.add(s.frame)
+        let tuning = w.tune.with { a => a.load(.Relaxed) }
+        let muted = !tuning && w.mute.with { a => a.load(.Relaxed) }
+        if muted {
+            for i in 0..mic.dsp.FRAME { s.frame[i] = 0.0 }
+        } else {
+            louder(w.voice, s.frame)
+        }
+        if tuning {
+            s.sent.add(s.quiet)
+            io.out.push(s.quiet)
+        } else {
+            s.sent.add(s.frame)
+            io.out.push(s.frame)
+        }
+        if move std.mem.take(mut io.preview) is .Some(p) {
+            p.push(s.frame)
+            hold(mut io.preview, move p)
+        }
+    }
+    let left = s.ready.len() - at
+    if at > 0 { for i in 0..left { s.ready[i] = s.ready[at + i] } }
+    s.ready.truncate(left)
+
+    let (failure, missed) = io.out.state()
+    if failure != "" { return "Output: $failure" }
+    let lost = ""
+    if io.preview is .Some(p) { lost = p.state().0 }
+    if lost != "" {
+        if move std.mem.take(mut io.preview) is .Some(old) { Sink.close(move old) }
+        w.news.with_mutex { mut n =>
+            n.preview = false
+            n.preview_failure = lost.clone()
+        }
+    }
+
+    let now = std.perf.now_ns()
+    if now - s.told >= 33000000 {
+        s.told = now
+        let heard = s.heard.take()
+        let filtered = s.filtered.take()
+        let sent = s.sent.take()
+        let waiting = io.out.waiting()
+        let load = s.busy.to_f32() / (std.num.max(s.frames, 1) * 10000000).to_f32()
+        s.busy = 0
+        s.frames = 0
+        let cleaner = s.cleaner.clone()
+        w.news.with_mutex { mut n =>
+            n.heard = heard
+            n.filtered = filtered
+            n.sent = sent
+            n.waiting = waiting
+            n.missed = missed
+            n.load = load
+            n.cleaner = cleaner.clone()
+            n.turn += 1
+        }
+    }
+    ""
+}
+
+/// Raises the peak others read to the one of `x`.
+priv fn louder(voice: std.sync.Shared<std.sync.Atomic<u32>>, x: [f32]) {
+    let peak: f32 = 0.0
+    for v in x { peak = std.f32.max(peak, std.f32.abs(v)) }
+    voice.with { a =>
+        let was = a.load(.Relaxed)
+        // Numbers of 0 and above have the order of their bits.
+        while was < peak.to_bits() {
+            let (now, done) = a.compare_exchange(was, peak.to_bits(), .Relaxed, .Relaxed)
+            if done { break }
+            was = now
+        }
+    }
+}
+
+priv fn engine(move w: Work) needs { Win, Call, mic.dsp.Data, std.sys.Threads } {
+    let com = Win.com_start(0, MULTITHREADED) >= 0
+    let finder = finder() catch { _ => 0 }
+    let s = State { chain: mic.dsp.Chain.new(), frame: Vec.filled(mic.dsp.FRAME, 0.0), quiet: Vec.filled(mic.dsp.FRAME, 0.0) }
+    let io: Option<Io> = .None
+    let priority: u64 = 0
+    while true {
+        let (job, chain, preview, quit, loaded, refused) = w.desk.with_mutex { mut d =>
+            (std.mem.take(mut d.job), std.mem.take(mut d.chain), std.mem.take(mut d.preview), d.quit, std.mem.take(mut d.loaded), std.mem.take(mut d.refused))
+        }
+        if quit { break }
+        if chain is .Some(filters) {
+            s.filters = filters
+            if io is .Some(_) { s.chain.apply(s.filters) }
+        }
+        if job is .Some(job) {
+            if move std.mem.take(mut io) is .Some(old) { Io.close(move old) }
+            if job.run {
+                let end: Result<Io, str> = try { .Ok(open_io(finder, job.from, job.to, w.wake)?) } catch { Refused { why } => .Err(why) }
+                match move end {
+                    .Ok(new) => {
+                        s.begin(new.input.rate)
+                        s.chain.apply(s.filters)
+                        let alone = new.out.port.exclusive
+                        let to = new.out.id.clone()
+                        w.news.with_mutex { mut n => n = News { run: .On, from: job.from.clone(), to, alone, turn: n.turn + 1 } }
+                        if move std.mem.replace(mut io, .Some(move new)) is .Some(old) { Io.close(move old) }
+                        if priority == 0 { priority = audio_priority() }
+                    }
+                    .Err(why) => s.end(w, .Failed { why })
+                }
+            } else {
+                s.end(w, .Off)
+            }
+        }
+        if preview is .Some(on) { switch_preview(mut io, finder, on, w) }
+        for (token, effect) in loaded { s.chain.give(token, effect) }
+        if refused != "" { s.cleaner = .Refused { why: refused } }
+        s.order(w)
+        let event: u64 = 0
+        if io is .Some(i) { event = i.input.event }
+        if event == 0 {
+            if priority != 0 {
+                let _ = Win.plain_thread(priority)
+                priority = 0
+            }
+            let _ = Win.wait(w.wake, 0xFFFF_FFFF)
+            continue
+        }
+        let _ = Win.wait_any(2, [w.wake, event][0..], 0, 100)
+        let failure = ""
+        if move std.mem.take(mut io) is .Some(i) {
+            failure = s.turn(mut i, w)
+            if move std.mem.replace(mut io, .Some(move i)) is .Some(old) { Io.close(move old) }
+        }
+        if failure != "" {
+            if move std.mem.take(mut io) is .Some(old) { Io.close(move old) }
+            s.end(w, .Failed { why: failure })
+        }
+    }
+    if move io is .Some(old) { Io.close(move old) }
+    s.end(w, .Off)
+    release(finder)
+    if priority != 0 { let _ = Win.plain_thread(priority) }
+    if com { Win.com_end() }
+    Work.release(move w)
+}

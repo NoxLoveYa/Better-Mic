@@ -1,0 +1,49 @@
+/// `chain <in> <preset.json> <out>`: raw 48 kHz mono sound in 32 bit floats goes through the filters of a preset.
+namespace chain
+
+fn work(from: str, preset: str, to: str) needs { std.sys.Fs, std.sys.Stdio, mic.dsp.Data, mic.win.Win, mic.win.Call } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let filters = mic.dsp.read_chain(std.json.Value.parse(std.sys.Fs.read_text(preset)?)?, "f", true)
+    let chain = mic.dsp.Chain.new()
+    chain.apply(filters)
+    let bytes = std.sys.Fs.read(from)?
+    let frames = bytes.len() / 4 / mic.dsp.FRAME
+    let x = Vec.filled<f32>(mic.dsp.FRAME, 0.0)
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let whole: u64 = 0
+    let worst: u64 = 0
+    for f in 0..frames {
+        for i in 0..mic.dsp.FRAME {
+            let at = (f * mic.dsp.FRAME + i) * 4
+            x[i] = std.f32.from_bits(bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24))
+        }
+        let t = std.perf.now_ns()
+        chain.run(mut x)
+        let took = std.perf.now_ns() - t
+        whole += took
+        worst = std.num.max(worst, took)
+        for i in 0..mic.dsp.FRAME { out.push_u32_le(x[i].to_bits()) }
+    }
+    std.sys.Fs.write(to, std.bytes.Bytes.into_vec(move out))?
+    std.sys.Stdio.write_out("frames $frames mean_ns ${whole / std.num.max(frames, 1)} worst_ns $worst\n")?
+}
+
+fn said(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(what)
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe } { provide { mic.dsp.Data, mic.win.Win, mic.win.Call } {
+        let a = std.os.args()
+        if a.len() < 3 {
+            std.sys.Stdio.eprintln("chain <in.f32> <preset.json> <out.f32>")
+            return 2
+        }
+        try { work(a[0], a[1], a[2])? } catch {
+            std.sys.IoError { .. } => return said("could not read or write a file")
+            std.Malformed { .. } => return said("the preset is not text")
+            std.json.Bad { .. } => return said("the preset is not JSON")
+        }
+        0
+    } }
+}

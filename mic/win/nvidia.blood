@@ -1,0 +1,165 @@
+/// The noise remover of NVIDIA (Maxine Audio Effects), from the SDK the user has installed. It needs an RTX card.
+namespace mic.win
+
+/// Samples in a frame, which has to be what the effect works in.
+const NV_FRAME: u64 = 480
+
+/// A loaded effect. The numbers are addresses.
+@derive(Copy, Eq, Show)
+pub struct Nv { handle: u64, run: u64, set: u64, end: u64, work: u64 }
+
+@derive(Eq, Show)
+pub struct NvState {
+    pub there: bool = false
+    /// Where it is, or what is missing.
+    pub detail: str = ""
+}
+
+/// Where the SDK is looked for.
+fn sdk_folders() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for name in ["NVAFX_SDK_DIR", "AFX_SDK_DIR"] { if std.sys.Env.var_non_empty(name) is .Some(dir) { out.push(dir.clone()) } }
+    let programs = std.sys.Env.var_non_empty("ProgramFiles") ?? "C:\\Program Files"
+    out.push("$programs\\NVIDIA Corporation\\NVIDIA Audio Effects SDK")
+    out
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == .File } catch { std.sys.IoError { .. } => false }
+}
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    try { for e in std.sys.Fs.list(folder)? { out.push(e.name.clone()) } } catch { std.sys.IoError { .. } => {} }
+    out
+}
+
+priv fn models(sdk: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let one = "$sdk\\models\\denoiser_48k.trtpkg"
+    if is_file(one) { out.push(one.clone()) }
+    for dir in names_in("$sdk\\models") {
+        let path = "$sdk\\models\\$dir\\denoiser_48k.trtpkg"
+        if is_file(path) { out.push(path.clone()) }
+    }
+    out
+}
+
+/// The folder of the SDK and the models in it.
+priv fn find_sdk(folders: [str]) -> Option<(str, Vec<str>)> needs { std.sys.Fs } {
+    for dir in folders {
+        let found = models(dir)
+        if found.len() > 0 && is_file("$dir\\NVAudioEffects.dll") { return .Some((dir.clone(), found)) }
+    }
+    .None
+}
+
+/// Whether the SDK is there.
+pub fn nvidia() -> NvState needs { std.sys.Env, std.sys.Fs } {
+    let folders = sdk_folders()
+    if find_sdk(folders) is .Some(found) { return NvState { there: true, detail: found.0.clone() } }
+    for dir in folders {
+        if is_folder(dir) {
+            return NvState { detail: "$dir is there, but NVAudioEffects.dll or models\\denoiser_48k.trtpkg is missing. Install the NVIDIA Audio Effects redistributable for your GPU again." }
+        }
+    }
+    NvState { detail: "NVIDIA Audio Effects is not installed (NVIDIA Broadcast does not include it)." }
+}
+
+priv fn found(library: u64, name: str) -> u64 needs { Win } fails { Refused } {
+    let text = zero(name)
+    let at = Win.function(library, text[0..])
+    if at == 0 { fail Refused { why: "NVAudioEffects.dll has no $name." } }
+    at
+}
+
+/// Lets Windows find what the effect loads later. `path` is the PATH of the process.
+fn let_find(folders: [str], path: str) needs { Win, std.sys.Fs } {
+    let .Some(sdk) = find_sdk(folders) else { return }
+    let (dir, _) = sdk
+    let name = wide("PATH")
+    let value = wide("$dir;$dir\\external\\cuda\\bin;$dir\\external\\cudnn\\bin;$path")
+    let _ = Win.set_var(name[0..], value[0..])
+}
+
+/// Loads the effect, which takes a second or so.
+fn open_nvidia(folders: [str], strength: f32) -> Nv needs { Win, Call, std.sys.Fs } fails { Refused } {
+    let .Some(sdk) = find_sdk(folders) else { fail Refused { why: "NVIDIA Audio Effects is not installed." } }
+    let (dir, models) = sdk
+    let file = wide("$dir\\NVAudioEffects.dll")
+    // 8: what the library needs is looked for in its own folder first.
+    let library = Win.library(file[0..], 0, 8)
+    if library == 0 { fail Refused { why: "NVAudioEffects.dll could not be loaded. ${why(Win.last_error().to_i32())}" } }
+    let make = found(library, "NvAFX_CreateEffect")?
+    let set_n = found(library, "NvAFX_SetU32")?
+    let set = found(library, "NvAFX_SetFloat")?
+    let set_s = found(library, "NvAFX_SetString")?
+    let get = found(library, "NvAFX_GetU32")?
+    let load = found(library, "NvAFX_Load")?
+    let run = found(library, "NvAFX_Run")?
+    let end = found(library, "NvAFX_DestroyEffect")?
+    let failure = "No model could be loaded."
+    for model in models {
+        let handle: u64 = 0
+        let kind = zero("denoiser")
+        if Call.nv_make(make, kind[0..], mut handle) != 0 {
+            failure = "NVIDIA could not make the effect."
+            continue
+        }
+        let key = zero("model_path")
+        let at = zero(model)
+        let _ = Call.nv_s(set_s, handle, key[0..], at[0..])
+        // The name differs between versions; one that is not known does nothing.
+        for name in ["sample_rate", "input_sample_rate", "output_sample_rate"] {
+            let key = zero(name)
+            let _ = Call.nv_n(set_n, handle, key[0..], 48000)
+        }
+        let key = zero("intensity_ratio")
+        let _ = Call.nv_f(set, handle, key[0..], strength)
+        let code = Call.a0(load, handle)
+        let samples: u32 = 0
+        let key = zero("num_input_samples_per_frame")
+        let _ = Call.nv_get(get, handle, key[0..], mut samples)
+        if code == 0 && samples.to_u64() == NV_FRAME {
+            return Nv { handle, run, set, end, work: Win.alloc(0x40, NV_FRAME * 8) }
+        }
+        let _ = Call.a0(end, handle)
+        failure = if code != 0 { "NVIDIA could not load its model (error $code)." } else { "The NVIDIA effect works in frames of $samples samples, not $NV_FRAME." }
+    }
+    fail Refused { why: failure }
+}
+
+pub fn Nv.strength(n: Nv, v: f32) needs { Call } {
+    let key = zero("intensity_ratio")
+    let _ = Call.nv_f(n.set, n.handle, key[0..], v)
+}
+
+/// Cleans one frame. False when it could not, and `x` is as it was.
+@inline(never)
+pub fn Nv.clean(n: Nv, mut x: [f32]) -> bool needs { Win, Call } {
+    if n.work == 0 { return false }
+    let from: [u64; 1] = [n.work]
+    let to: [u64; 1] = [n.work + NV_FRAME * 4]
+    Win.write_f32(from[0], x, NV_FRAME * 4)
+    if Call.nv_run(n.run, n.handle, from[0..], to[0..], NV_FRAME.to_u32(), 1) != 0 { return false }
+    Win.read_f32(mut x, to[0], NV_FRAME * 4)
+    true
+}
+
+/// Gives the effect back.
+pub fn Nv.close(n: Nv) needs { Win, Call } {
+    let _ = Call.a0(n.end, n.handle)
+    let _ = Win.free(n.work)
+}
+
+/// Zero-terminated UTF-8.
+fn zero(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len { out.push(std.text.byte(s, i)) }
+    out.push(0)
+    out
+}

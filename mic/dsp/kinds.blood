@@ -1,0 +1,135 @@
+/// What there is to set of each filter: names, ranges and where it starts. The names are those of the files.
+namespace mic.dsp
+
+pub const KINDS: [Kind; 11] = [.Dehum, .Denoise, .Gate, .Expander, .Eq, .Compressor, .Upward, .Limiter, .Gain, .Delay, .Polarity]
+
+pub fn Kind.key(k: Kind) -> str {
+    match k {
+        .Dehum => "dehum", .Denoise => "denoise", .Gate => "gate", .Expander => "expander", .Eq => "eq3"
+        .Compressor => "compressor", .Upward => "upward", .Limiter => "limiter", .Gain => "gain", .Delay => "delay"
+        .Polarity => "polarity"
+    }
+}
+
+pub fn Kind.from_key(key: str) -> Option<Kind> {
+    for k in KINDS { if k.key() == key { return .Some(k) } }
+    .None
+}
+
+/// A number to set.
+pub struct Range { pub key: str, pub low: f64, pub high: f64, pub step: f64, pub start: f64 }
+
+priv fn range(key: str, low: f64, high: f64, step: f64, start: f64) -> Range { Range { key: key.clone(), low, high, step, start } }
+
+priv fn dynamics(from: f64, ratio: f64, up: f64, down: f64, most: f64) -> Vec<Range> {
+    [
+        range("ratio", 1.0, most, 0.5, ratio)
+        range("threshold", -60.0, 0.0, 0.5, from)
+        range("attack_time", 1.0, 500.0, 1.0, up)
+        range("release_time", 1.0, 1000.0, 1.0, down)
+        range("output_gain", -32.0, 32.0, 0.5, 0.0)
+    ]
+}
+
+/// The numbers of a filter, in the order in which they are saved.
+pub fn Kind.ranges(k: Kind) -> Vec<Range> {
+    match k {
+        .Denoise => [range("intensity", 0.0, 1.0, 0.01, 1.0)]
+        .Dehum => [range("harmonics", 1.0, 8.0, 1.0, 4.0), range("q", 5.0, 50.0, 1.0, 25.0)]
+        .Gate => [
+            range("open_threshold", -96.0, 0.0, 0.5, -26.0)
+            range("close_threshold", -96.0, 0.0, 0.5, -32.0)
+            range("attack_time", 1.0, 500.0, 1.0, 25.0)
+            range("hold_time", 1.0, 500.0, 1.0, 200.0)
+            range("release_time", 1.0, 1000.0, 1.0, 150.0)
+        ]
+        .Eq => [range("low", -20.0, 20.0, 0.5, 0.0), range("mid", -20.0, 20.0, 0.5, 0.0), range("high", -20.0, 20.0, 0.5, 0.0)]
+        .Expander => dynamics(-40.0, 4.0, 10.0, 50.0, 20.0)
+        .Compressor => dynamics(-18.0, 10.0, 6.0, 60.0, 32.0)
+        .Upward => dynamics(-32.0, 2.0, 10.0, 100.0, 32.0)
+        .Limiter => [range("threshold", -60.0, 0.0, 0.5, -6.0), range("release_time", 1.0, 1000.0, 1.0, 60.0)]
+        .Gain => [range("gain", -30.0, 30.0, 0.1, 0.0)]
+        .Delay => [range("delay", 0.0, 1900.0, 1.0, 0.0)]
+        .Polarity => []
+    }
+}
+
+/// A filter as it starts.
+pub fn Filter.new(kind: Kind, id: str) -> Filter {
+    let f = Filter { id: id.clone(), kind, on: true, params: [] }
+    if kind == .Denoise { f.set("method", .Text { t: "rnnoise" }) }
+    if kind == .Dehum { f.set("frequency", .Text { t: "auto" }) }
+    for r in kind.ranges() { f.set(r.key, .Number { n: r.start }) }
+    f
+}
+
+/// Whether two chains sound the same: the ids and the order of the params say nothing.
+pub fn same(a: [Filter], b: [Filter]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if a[i].kind != b[i].kind || a[i].on != b[i].on || a[i].params.len() != b[i].params.len() { return false }
+        for p in a[i].params {
+            let q = b[i].params.find_index { q => q.key == p.key }
+            let .Some(j) = q else { return false }
+            if b[i].params[j].value != p.value { return false }
+        }
+    }
+    true
+}
+
+/// A filter from a file; none when the kind is not known. What the file does not say starts as in a new one.
+pub fn Filter.read(v: std.json.Value, id: str) -> Option<Filter> {
+    let .Some(key) = text_of(v, "kind") else { return .None }
+    let .Some(kind) = Kind.from_key(key) else { return .None }
+    let f = Filter.new(kind, id)
+    if v.get_view("enabled") is .Some(on) { f.on = on.as_bool() ?? true }
+    if v.get_view("params") is .Some(params) {
+        if params is .Object { keys, values } {
+            for i in 0..keys.len() {
+                if values[i].as_f64() is .Some(n) { f.set(keys[i], .Number { n }) }
+                if values[i].as_str() is .Some(t) { f.set(keys[i], .Text { t }) }
+            }
+        }
+    }
+    .Some(f)
+}
+
+fn text_of(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(t) { t.as_str() } else { .None }
+}
+
+/// A chain from the text of a preset. With `ids` the filters keep the ones they have there.
+pub fn read_chain(v: std.json.Value, name: str, ids: bool) -> Vec<Filter> {
+    let out: Vec<Filter> = []
+    for i in 0..v.len() {
+        if v.at_view(i) is .Some(one) {
+            let id = if ids { text_of(one, "id") ?? "$name-$i" } else { "$name-$i" }
+            if Filter.read(one, id) is .Some(f) { out.push(f) }
+        }
+    }
+    out
+}
+
+priv fn object(move keys: Vec<str>, move values: Vec<std.json.Value>) -> std.json.Value {
+    .Object { keys: keys.items, values: values.items }
+}
+
+pub fn chain_json(chain: [Filter]) -> std.json.Value {
+    let all: Vec<std.json.Value> = []
+    for f in chain {
+        let keys: Vec<str> = []
+        let values: Vec<std.json.Value> = []
+        for p in f.params {
+            keys.push(p.key.clone())
+            values.push(match p.value {
+                .Number { n } => std.json.Value.from_f64(n)
+                .Text { t } => .Str { value: t.clone() }
+            })
+        }
+        all.push(object(
+            ["id", "kind", "enabled", "params"],
+            [.Str { value: f.id.clone() }, .Str { value: f.kind.key() }, .Bool { value: f.on }, object(keys, values)],
+        ))
+    }
+    .List { items: all.items }
+}

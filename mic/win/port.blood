@@ -1,0 +1,256 @@
+/// One end of a sound device: what comes in from a microphone, or what goes out.
+///
+/// The virtual cable is opened in exclusive mode when it can be. Screen sharing (Discord's, for one) records what the
+/// apps play through the shared mixer of Windows, and would send the voice a second time; an exclusive stream passes
+/// the mixer by, as the driver of a real microphone does.
+namespace mic.win
+
+@derive(Copy, Eq, Show)
+enum Format { I16, I24, I24In32, I32, F32 }
+
+/// All of it is given back with `Port.close`.
+@derive(Copy)
+struct Port {
+    client: u64
+    /// Where the sound is read or written.
+    service: u64
+    /// Set by Windows whenever there is something to do.
+    event: u64
+    /// Frames the buffer holds.
+    size: u32
+    channels: u64
+    format: Format
+    rate: u32
+    exclusive: bool
+}
+
+const EVENTS: u32 = 0x40000
+/// The volume Windows remembers for the app is not touched.
+const NO_PERSIST: u32 = 0x80000
+/// Records what an output plays through the mixer, as screen sharing does.
+const LOOPBACK: u32 = 0x20000
+const NOT_ALIGNED: u32 = 0x88890019
+/// 100 ms: a slow moment loses nothing of the microphone, and the sound still comes every 10 ms.
+const IN_LENGTH: i64 = 1000000
+
+fn Format.bytes(f: Format) -> u64 {
+    match f { .I16 => 2, .I24 => 3, _ => 4 }
+}
+
+priv fn new_client(device: u64) -> u64 needs { Win, Call } fails { Refused } {
+    let id = guid(0x1CB9AD4C, 0xDBFA, 0x4C32, 0xB178C2F568A703B2)
+    let out: u64 = 0
+    check(Call.activate(slot(device, 3), device, id[0..], 23, 0, mut out))?
+    out
+}
+
+/// Asks for the event and the service of a client that is initialized. The client is given back when that fails.
+priv fn finish(client: u64, capture: bool, channels: u64, format: Format, rate: u32, exclusive: bool) -> Port needs { Win, Call } fails { Refused } {
+    let event = Win.event(0, 0, 0, 0)
+    let size: u32 = 0
+    let service: u64 = 0
+    let id = if capture { guid(0xC8ADBD64, 0xE71E, 0x48A0, 0xA4DE185C395CD317) } else { guid(0xF294ACFC, 0x3146, 0x4483, 0xA7BFADDCA7C260E2) }
+    let end = Call.a_u(slot(client, 13), client, event)
+    if end >= 0 { end = Call.get_n(slot(client, 4), client, mut size) }
+    if end >= 0 { end = Call.id_get_u(slot(client, 14), client, id[0..], mut service) }
+    if end < 0 {
+        release(client)
+        let _ = Win.close(event)
+        fail Refused { why: why(end) }
+    }
+    Port { client, service, event, size, channels, format, rate, exclusive }
+}
+
+/// Through the mixer of Windows, in the format it works in.
+fn open_shared(device: u64, capture: bool, loopback: bool = false) -> Port needs { Win, Call } fails { Refused } {
+    let client = new_client(device)?
+    let at: u64 = 0
+    let end = Call.get_u(slot(client, 8), client, mut at)
+    let channels: u64 = 0
+    let rate: u32 = 0
+    let format: Option<Format> = .None
+    if end >= 0 {
+        let half: [u16; 20] = [0; 20]
+        Win.read_u16(mut half[0..9], at, 18)
+        let long = half[0] == 0xFFFE
+        if long { Win.read_u16(mut half[0..], at, 40) }
+        channels = half[1].to_u64()
+        rate = half[2].to_u32() | (half[3].to_u32() << 16)
+        let bits = half[7]
+        // The long form names the kind at byte 24, and how many of the bits count at byte 18.
+        let kind = if long { half[12] } else { half[0] }
+        let used = if long { half[9] } else { bits }
+        format = match kind {
+            3 => if bits == 32 { .Some(.F32) } else { .None }
+            1 => match bits { 16 => .Some(.I16), 24 => .Some(.I24), 32 => if used == 24 { .Some(.I24In32) } else { .Some(.I32) }, _ => .None }
+            _ => .None
+        }
+        if format is .Some(_) { end = Call.initialize(slot(client, 3), client, 0, EVENTS | NO_PERSIST | (if loopback { LOOPBACK } else { 0 }), if capture { IN_LENGTH } else { 0 }, 0, at, 0) }
+        Win.com_free(at)
+    }
+    let known = format ?? .F32
+    if end < 0 || format is .None || channels == 0 {
+        release(client)
+        fail Refused { why: if end < 0 { why(end) } else { "The device uses a sound format Better Mic does not know." } }
+    }
+    finish(client, capture, channels, known, rate, false)?
+}
+
+/// The description of a format, WAVEFORMATEXTENSIBLE.
+priv fn describe(rate: u32, channels: u64, format: Format) -> [u64; 5] {
+    let bits = format.bytes() * 8
+    let used: u64 = if format == .I24In32 { 24 } else { bits }
+    let block = channels * format.bytes()
+    let mask: u64 = if channels == 1 { 4 } else { 3 }
+    let kind: u64 = if format == .F32 { 3 } else { 1 }
+    [
+        0xFFFE | (channels << 16) | (rate.to_u64() << 32),
+        rate.to_u64() * block | (block << 32) | (bits << 48),
+        22 | (used << 16) | (mask << 32),
+        kind | (0x0010_0000 << 32),
+        0x719B3800AA000080,
+    ]
+}
+
+/// The client is given back when it does not take the format.
+priv fn start_alone(device: u64, client: u64, shape: [u64], rate: u32) -> u64 needs { Win, Call } fails { Refused } {
+    let period: i64 = 0
+    let least: i64 = 0
+    let end = Call.get_ii(slot(client, 9), client, mut period, mut least)
+    if end >= 0 { end = Call.initialize_as(slot(client, 3), client, 1, EVENTS, period, period, shape, 0) }
+    if end >= 0 { return client }
+    let frames: u32 = 0
+    let again = end.to_u32() == NOT_ALIGNED && Call.get_n(slot(client, 4), client, mut frames) >= 0
+    release(client)
+    if !again { fail Refused { why: why(end) } }
+    // The buffer has to be a whole number of what the hardware takes at once; it told how many that are.
+    let other = new_client(device)?
+    let length = (10000000.0 / rate.to_f64() * frames.to_f64() + 0.5).to_i64()
+    end = Call.initialize_as(slot(other, 3), other, 1, EVENTS, length, length, shape, 0)
+    if end < 0 {
+        release(other)
+        fail Refused { why: why(end) }
+    }
+    other
+}
+
+/// Past the mixer, with the first format the device takes. Fails when another app has the device open.
+fn open_alone(device: u64) -> Port needs { Win, Call } fails { Refused } {
+    let failure = "The device takes no format in exclusive mode."
+    for rate in [48000u32, 44100, 96000] {
+        for channels in [2u64, 1] {
+            for format in [Format.I24In32, .I24, .I16, .I32, .F32] {
+                let shape = describe(rate, channels, format)
+                let client = new_client(device)?
+                if Call.takes(slot(client, 7), client, 1, shape[0..], 0) != 0 {
+                    release(client)
+                    continue
+                }
+                let started = try { start_alone(device, client, shape[0..], rate)? } catch { Refused { why } => {
+                    failure = why
+                    0
+                } }
+                if started != 0 { return finish(started, false, channels, format, rate, true)? }
+            }
+        }
+    }
+    fail Refused { why: failure }
+}
+
+fn Port.start(p: Port) -> i32 needs { Win, Call } { Call.a0(slot(p.client, 10), p.client) }
+
+/// Stops the sound and gives everything back.
+fn Port.close(p: Port) needs { Win, Call } {
+    let _ = Call.a0(slot(p.client, 11), p.client)
+    release(p.service)
+    release(p.client)
+    let _ = Win.close(p.event)
+}
+
+/// Adds what the microphone has heard to `to`, the channels mixed to one. Returns what went wrong, 0 when nothing did.
+fn Port.read(p: Port, mut work: Vec<u8>, mut to: Vec<f32>) -> i32 needs { Win, Call } {
+    while true {
+        let ready: u32 = 0
+        let end = Call.get_n(slot(p.service, 5), p.service, mut ready)
+        if end < 0 || ready == 0 { return end }
+        let at: u64 = 0
+        let frames: u32 = 0
+        let flags: u32 = 0
+        end = Call.packet(slot(p.service, 3), p.service, mut at, mut frames, mut flags, 0, 0)
+        if end < 0 { return end }
+        if (flags & 2) != 0 || at == 0 {
+            for _ in 0..frames { to.push(0.0) }
+        } else {
+            let n = frames.to_u64() * p.channels * p.format.bytes()
+            while work.len() < n { work.push(0) }
+            Win.read_u8(mut work, at, n)
+            decode(work, frames.to_u64(), p.channels, p.format, mut to)
+        }
+        end = Call.a_n(slot(p.service, 4), p.service, frames)
+        if end < 0 { return end }
+    }
+    0
+}
+
+/// How many frames can be written now; an error comes as the second number.
+fn Port.room(p: Port) -> (u64, i32) needs { Win, Call } {
+    let waiting: u32 = 0
+    let end = Call.get_n(slot(p.client, 6), p.client, mut waiting)
+    if end < 0 { return (0, end) }
+    // Alone, the whole buffer is written each time.
+    if p.exclusive { return (p.size.to_u64(), 0) }
+    (std.num.max(p.size, waiting).to_u64() - waiting.to_u64(), 0)
+}
+
+/// Plays `x` on every channel.
+fn Port.write(p: Port, x: [f32], mut work: Vec<u8>) -> i32 needs { Win, Call } {
+    if x.len == 0 { return 0 }
+    let at: u64 = 0
+    let end = Call.n_get_u(slot(p.service, 3), p.service, x.len.to_u32(), mut at)
+    if end < 0 { return end }
+    let n = encode(x, p.channels, p.format, mut work)
+    Win.write_u8(at, work, n)
+    Call.a_nn(slot(p.service, 4), p.service, x.len.to_u32(), 0)
+}
+
+/// Reads the first `frames` of `from`, each the mean of its channels.
+fn decode(from: [u8], frames: u64, channels: u64, format: Format, mut to: Vec<f32>) {
+    let share = 1.0 / channels.to_f32()
+    let size = format.bytes()
+    let i: u64 = 0
+    for _ in 0..frames {
+        let sum: f32 = 0.0
+        for _ in 0..channels {
+            // The sample sits in the high bytes, so that its sign is the sign of the number.
+            let n = (from[i + size - 1].to_u32() << 24) | (from[i + size - 2].to_u32() << 16)
+            if size > 2 { n = n | (from[i + size - 3].to_u32() << 8) }
+            if size > 3 { n = n | from[i].to_u32() }
+            sum += if format == .F32 { std.f32.from_bits(n) } else { n.to_i32().to_f32() / 2147483648.0 }
+            i += size
+        }
+        to.push(sum * share)
+    }
+}
+
+/// Writes `x` on every channel, at the start of `to`. Returns the number of bytes.
+fn encode(x: [f32], channels: u64, format: Format, mut to: Vec<u8>) -> u64 {
+    let size = format.bytes()
+    let need = x.len * channels * size
+    while to.len() < need { to.push(0) }
+    let i: u64 = 0
+    for v in x {
+        let s = std.f32.clamp(v, -1.0, 1.0)
+        let n = match format {
+            .F32 => s.to_bits()
+            .I16 => (s * 32767.0).to_i32().to_u32()
+            .I24 => (s * 8388607.0).to_i32().to_u32()
+            .I24In32 => ((s * 8388607.0).to_i32() * 256).to_u32()
+            .I32 => (s.to_f64() * 2147483647.0).to_i32().to_u32()
+        }
+        for _ in 0..channels {
+            for k in 0..size { to[i + k] = ((n >> (8 * k.to_u32())) & 255).to_u8() }
+            i += size
+        }
+    }
+    need
+}

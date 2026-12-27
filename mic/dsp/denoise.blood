@@ -1,0 +1,44 @@
+/// The noise remover: RNNoise, or the effect of NVIDIA when it was chosen and could be loaded.
+///
+/// Loading that effect takes a second or so, which the sound cannot wait for. So the chain only says that it wants one
+/// (`Chain.wants`), someone else loads it, and it comes back with `Chain.give`. RNNoise works until then.
+namespace mic.dsp
+
+struct Denoise {
+    rnn: Rnnoise
+    started: bool = false
+    mix: f32 = 1.0
+    /// NVIDIA was chosen.
+    nvidia: bool = false
+    asked: bool = false
+    /// Names this filter to whoever loads the effect.
+    token: u64 = 0
+    effect: Option<mic.win.Nv> = .None
+    dry: Vec<f32>
+    wet: Vec<f32>
+}
+
+fn Denoise.new() -> Denoise needs { Data } {
+    Denoise { rnn: Rnnoise.new(), dry: Vec.filled(FRAME, 0.0), wet: Vec.filled(FRAME, 0.0) }
+}
+
+fn Denoise.set(mut d: Denoise, f: Filter) needs { mic.win.Win, mic.win.Call } {
+    d.mix = std.f32.clamp(f.f("intensity", 1.0), 0.0, 1.0)
+    d.nvidia = f.text("method", "rnnoise") == "nvidia"
+    if d.effect is .Some(e) { e.strength(d.mix) }
+    // Choosing it again tries again.
+    if !d.nvidia && d.effect is .None { d.asked = false }
+}
+
+fn Denoise.run(mut d: Denoise, mut x: [f32]) needs { mic.win.Win, mic.win.Call } {
+    if d.nvidia && d.effect is .Some(e) && e.clean(mut x) { return }
+    // RNNoise wants the numbers of 16 bit sound.
+    for i in 0..FRAME { d.dry[i] = x[i] * 32768.0 }
+    let _ = d.rnn.clean(d.dry, mut d.wet)
+    for i in 0..FRAME { x[i] = (d.wet[i] * d.mix + d.dry[i] * (1.0 - d.mix)) / 32768.0 }
+    if !d.started {
+        // The first frame only fades in.
+        d.started = true
+        for i in 0..FRAME { x[i] = 0.0 }
+    }
+}

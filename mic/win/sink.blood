@@ -1,0 +1,197 @@
+/// Sound on its way to an output.
+///
+/// The thread of the engine puts frames of 48 kHz in. They change to the rate of the device and wait in a ring of about
+/// 20 ms, which a thread of its own empties whenever the device asks. So a slow moment of the filters (the GPU busy
+/// with a game, say) is not heard at once. The rate moves by up to half a percent to keep the ring at its length, as the
+/// clocks of two devices never agree.
+namespace mic.win
+
+const TARGET_MS: f32 = 20.0
+
+struct Ring {
+    data: Vec<f32>
+    at: u64 = 0
+    fill: u64 = 0
+    /// Samples that were not there when the device asked.
+    missed: u64 = 0
+    /// Why the output stopped; empty while it plays.
+    failure: str = ""
+}
+
+fn Ring.new(size: u64) -> Ring { Ring { data: Vec.filled(size, 0.0) } }
+
+/// What does not fit is lost.
+fn Ring.push(mut r: Ring, x: [f32]) {
+    let size = r.data.len()
+    let n = std.num.min(x.len, size - r.fill)
+    let to = (r.at + r.fill) % size
+    let first = std.num.min(n, size - to)
+    for i in 0..first { r.data[to + i] = x[i] }
+    for i in first..n { r.data[i - first] = x[i] }
+    r.fill += n
+}
+
+/// Holds `n` samples of silence and nothing else.
+fn Ring.quiet(mut r: Ring, n: u64) {
+    r.at = 0
+    r.fill = std.num.min(n, r.data.len())
+    r.missed = 0
+    for i in 0..r.fill { r.data[i] = 0.0 }
+}
+
+/// Fills `x`, with silence where there is nothing left.
+fn Ring.pop(mut r: Ring, mut x: [f32]) {
+    let size = r.data.len()
+    let n = std.num.min(x.len, r.fill)
+    for i in 0..n {
+        x[i] = r.data[r.at]
+        r.at += 1
+        if r.at == size { r.at = 0 }
+    }
+    for i in n..x.len { x[i] = 0.0 }
+    r.fill -= n
+    r.missed += x.len - n
+}
+
+linear struct Sink {
+    port: Port
+    /// The device, as `Device.id`.
+    id: str
+    ring: std.sync.Shared<std.sync.Mutex<Ring>>
+    stop: u64
+    thread: std.sys.Thread<()>
+    rate: mic.dsp.Resampler
+    base: f64
+    target: f32
+    average: f32
+    /// Nothing was put in yet.
+    fresh: bool = true
+    work: Vec<f32>
+}
+
+priv linear struct Player { port: Port, ring: std.sync.Shared<std.sync.Mutex<Ring>>, stop: u64, tell: u64 }
+
+/// Whether a name is one of a virtual cable. Nothing else is ever opened in exclusive mode: that would silence every
+/// other app on the device.
+pub fn is_cable(name: str) -> bool {
+    let low = std.text.lower(name)
+    for word in ["cable", "virtual", "vb-audio", "voicemeeter"] { if std.text.contains(low, word) { return true } }
+    false
+}
+
+/// Opens the output and starts it, in exclusive mode with `alone` if the device lets it. `tell` is set when it stops by itself. A given `sound` is played as it is, at the rate
+/// of the device.
+fn Sink.open(finder: u64, id: str, alone: bool, tell: u64, sound: [f32] = []) -> Sink needs { Win, Call, std.sys.Threads } fails { Refused } {
+    let device = find_device(finder, id, OUT)?
+    let own = id_of(device)
+    let port = try {
+        let first: Option<Port> = if alone { (try { .Some(open_alone(device)?) } catch { Refused { .. } => .None }) } else { .None }
+        let p = if first is .Some(p) { p } else { open_shared(device, false)? }
+        Option.Some(p)
+    } catch { Refused { why } => {
+        release(device)
+        fail Refused { why }
+    } }
+    release(device)
+    let .Some(port) = port else { fail Refused { why: "" } }
+    let ring = std.sync.Shared.new_mutex<Ring>(Ring.new(port.rate.to_u64() / 2 + sound.len))
+    let target = port.rate.to_f32() * TARGET_MS / 1000.0
+    // Silence to start on, so that nothing is missing before the first frames are through.
+    let quiet = Vec.filled<f32>(target.to_u64(), 0.0)
+    ring.with_mutex { mut r => r.push(if sound.len > 0 { sound } else { quiet[0..] }) }
+    let stop = Win.event(0, 1, 0, 0)
+    let player = Player { port, ring: ring.share(), stop, tell }
+    let thread = match std.sys.Thread.spawn(move player, std.sys.Thread.Options { name: .Some("mic-out") }, { move p => play(move p) }) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Player { ring: other, .. } = move arg
+            std.sync.Shared.release_mutex(move other)
+            std.sync.Shared.release_mutex(move ring)
+            let _ = Win.close(stop)
+            port.close()
+            fail Refused { why: "Windows has no thread left for the sound." }
+        }
+    }
+    let rate = mic.dsp.Resampler.new(48000.0, port.rate.to_f64())
+    let base = rate.step
+    Sink { port, id: own, ring: move ring, stop, thread: move thread, rate, base, target, average: target, work: [] }
+}
+
+fn Sink.push(mut s: Sink, frame: [f32]) {
+    if s.fresh {
+        // What came before was waiting for the first frame; the length of the ring is right from here on.
+        s.fresh = false
+        let n = s.target.to_u64()
+        s.ring.with_mutex { mut r => r.quiet(n) }
+    }
+    let fill = s.ring.with_mutex { mut r => r.fill }
+    s.average += (fill.to_f32() - s.average) * 0.02
+    let off = std.f32.clamp((s.average - s.target) / s.target, -1.0, 1.0)
+    s.rate.step = s.base * (1.0 + 0.005 * off.to_f64())
+    s.work.clear()
+    s.rate.push(frame, mut s.work)
+    let work = s.work[0..]
+    s.ring.with_mutex { mut r => r.push(work) }
+}
+
+/// Milliseconds of sound that wait, the frame being filled among them.
+fn Sink.waiting(s: Sink) -> f32 { s.average / s.port.rate.to_f32() * 1000.0 + 10.0 }
+
+/// What ended the output, and how many samples were missing so far.
+fn Sink.state(s: Sink) -> (str, u64) { s.ring.with_mutex { mut r => (r.failure.clone(), r.missed) } }
+
+fn Sink.close(move s: Sink) needs { Win, Call } {
+    let Sink { port, ring, stop, thread, .. } = move s
+    let _ = Win.set_event(stop)
+    std.sys.Thread.join(move thread)
+    let _ = Win.close(stop)
+    port.close()
+    std.sync.Shared.release_mutex(move ring)
+}
+
+/// "Pro Audio": Windows runs the thread before those of other apps.
+fn audio_priority() -> u64 needs { Win } {
+    let name = wide("Pro Audio")
+    let index: u32 = 0
+    Win.audio_thread(name[0..], mut index)
+}
+
+priv fn play(move p: Player) needs { Win, Call } {
+    let Player { port, ring, stop, tell } = move p
+    let com = Win.com_start(0, MULTITHREADED) >= 0
+    let priority = audio_priority()
+    let x = Vec.filled<f32>(port.size.to_u64(), 0.0)
+    let bytes: Vec<u8> = []
+    let failure = ""
+    let end = feed(port, ring, mut x, mut bytes)
+    if end >= 0 { end = port.start() }
+    if end < 0 { failure = why(end) }
+    while failure == "" {
+        // Without an event for so long, asking the device tells whether it is still there.
+        let woken = Win.wait_any(2, [stop, port.event][0..], 0, 200)
+        if woken == 0 { break }
+        if woken == 1 {
+            end = feed(port, ring, mut x, mut bytes)
+        } else {
+            let (_, now) = port.room()
+            end = now
+        }
+        if end < 0 { failure = why(end) }
+    }
+    if failure != "" {
+        ring.with_mutex { mut r => r.failure = failure.clone() }
+        let _ = Win.set_event(tell)
+    }
+    if priority != 0 { let _ = Win.plain_thread(priority) }
+    if com { Win.com_end() }
+    std.sync.Shared.release_mutex(move ring)
+}
+
+priv fn feed(port: Port, ring: std.sync.Shared<std.sync.Mutex<Ring>>, mut x: Vec<f32>, mut bytes: Vec<u8>) -> i32 needs { Win, Call } {
+    let (room, end) = port.room()
+    if end < 0 { return end }
+    let n = std.num.min(room, x.len())
+    ring.with_mutex { mut r => r.pop(mut x[0..n]) }
+    port.write(x[0..n], mut bytes)
+}

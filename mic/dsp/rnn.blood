@@ -1,0 +1,213 @@
+/// The network of RNNoise: a dense layer, three gated recurrent layers and two outputs, with 8 bit weights.
+namespace mic.dsp
+
+/// The weights that come with the program.
+pub shareable extern service Data {
+    priv fn weights(mut to: [u8]) -> u64 = "mic_weights"
+}
+
+@derive(Copy)
+enum Curve { Tanh, Sigmoid, Relu }
+
+/// A layer: `rows` outputs for each of its parts, one column of weights for each input.
+struct Layer {
+    inputs: u64
+    rows: u64
+    curve: Curve
+    /// `inputs` columns of `parts * rows`.
+    input: Vec<f32>
+    /// `rows` columns of `3 * rows`; empty in a dense layer.
+    again: Vec<f32>
+    bias: Vec<f32>
+}
+
+struct Network {
+    dense: Layer
+    voice: Layer
+    noise: Layer
+    denoise: Layer
+    gains: Layer
+    speech: Layer
+    voice_state: Vec<f32>
+    noise_state: Vec<f32>
+    denoise_state: Vec<f32>
+    /// Working space: what goes into a layer, and the gates.
+    into: Vec<f32>
+    z: Vec<f32>
+    r: Vec<f32>
+    h: Vec<f32>
+}
+
+priv struct Reader { bytes: Vec<u8>, at: u64 }
+
+priv fn Reader.some(mut r: Reader, n: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(n)
+    for i in r.at..r.at + n {
+        let v = r.bytes[i].to_i64()
+        out.push((if v > 127 { v - 256 } else { v }).to_f32())
+    }
+    r.at += n
+    out
+}
+
+priv fn Reader.layer(mut r: Reader, gated: bool) -> Layer {
+    let inputs = r.bytes[r.at].to_u64()
+    let rows = r.bytes[r.at + 1].to_u64()
+    let curve: Curve = match r.bytes[r.at + 2] { 0 => .Tanh, 1 => .Sigmoid, _ => .Relu }
+    r.at += 3
+    let parts: u64 = if gated { 3 } else { 1 }
+    let input = r.some(parts * rows * inputs)
+    let again = if gated { r.some(3 * rows * rows) } else { Vec.new<f32>() }
+    Layer { inputs, rows, curve, input, again, bias: r.some(parts * rows) }
+}
+
+fn Network.new() -> Network needs { Data } {
+    let size = { let none: Vec<u8> = []; Data.weights(mut none) }
+    let bytes = Vec.filled<u8>(size, 0)
+    let _ = Data.weights(mut bytes)
+    let r = Reader { bytes, at: 0 }
+    let dense = r.layer(false)
+    let voice = r.layer(true)
+    let noise = r.layer(true)
+    let denoise = r.layer(true)
+    let gains = r.layer(false)
+    let speech = r.layer(false)
+    assert r.at == size && dense.inputs == FEATURES && gains.rows == BANDS
+    Network {
+        voice_state: Vec.filled(voice.rows, 0.0)
+        noise_state: Vec.filled(noise.rows, 0.0)
+        denoise_state: Vec.filled(denoise.rows, 0.0)
+        into: Vec.filled(256, 0.0), z: Vec.filled(128, 0.0), r: Vec.filled(128, 0.0), h: Vec.filled(128, 0.0)
+        dense, voice, noise, denoise, gains, speech
+    }
+}
+
+priv const TANSIG: [f32; 201] = [
+    0.000000, 0.039979, 0.079830, 0.119427, 0.158649, 0.197375, 0.235496, 0.272905, 0.309507,
+    0.345214, 0.379949, 0.413644, 0.446244, 0.477700, 0.507977, 0.537050, 0.564900, 0.591519,
+    0.616909, 0.641077, 0.664037, 0.685809, 0.706419, 0.725897, 0.744277, 0.761594, 0.777888,
+    0.793199, 0.807569, 0.821040, 0.833655, 0.845456, 0.856485, 0.866784, 0.876393, 0.885352,
+    0.893698, 0.901468, 0.908698, 0.915420, 0.921669, 0.927473, 0.932862, 0.937863, 0.942503,
+    0.946806, 0.950795, 0.954492, 0.957917, 0.961090, 0.964028, 0.966747, 0.969265, 0.971594,
+    0.973749, 0.975743, 0.977587, 0.979293, 0.980869, 0.982327, 0.983675, 0.984921, 0.986072,
+    0.987136, 0.988119, 0.989027, 0.989867, 0.990642, 0.991359, 0.992020, 0.992631, 0.993196,
+    0.993718, 0.994199, 0.994644, 0.995055, 0.995434, 0.995784, 0.996108, 0.996407, 0.996682,
+    0.996937, 0.997172, 0.997389, 0.997590, 0.997775, 0.997946, 0.998104, 0.998249, 0.998384,
+    0.998508, 0.998623, 0.998728, 0.998826, 0.998916, 0.999000, 0.999076, 0.999147, 0.999213,
+    0.999273, 0.999329, 0.999381, 0.999428, 0.999472, 0.999513, 0.999550, 0.999585, 0.999617,
+    0.999646, 0.999673, 0.999699, 0.999722, 0.999743, 0.999763, 0.999781, 0.999798, 0.999813,
+    0.999828, 0.999841, 0.999853, 0.999865, 0.999875, 0.999885, 0.999893, 0.999902, 0.999909,
+    0.999916, 0.999923, 0.999929, 0.999934, 0.999939, 0.999944, 0.999948, 0.999952, 0.999956,
+    0.999959, 0.999962, 0.999965, 0.999968, 0.999970, 0.999973, 0.999975, 0.999977, 0.999978,
+    0.999980, 0.999982, 0.999983, 0.999984, 0.999986, 0.999987, 0.999988, 0.999989, 0.999990,
+    0.999990, 0.999991, 0.999992, 0.999992, 0.999993, 0.999994, 0.999994, 0.999994, 0.999995,
+    0.999995, 0.999996, 0.999996, 0.999996, 0.999997, 0.999997, 0.999997, 0.999997, 0.999997,
+    0.999998, 0.999998, 0.999998, 0.999998, 0.999998, 0.999998, 0.999999, 0.999999, 0.999999,
+    0.999999, 0.999999, 0.999999, 0.999999, 0.999999, 0.999999, 0.999999, 0.999999, 0.999999,
+    0.999999, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000, 1.000000,
+    1.000000, 1.000000, 1.000000,
+]
+
+@inline
+priv fn tansig(x: f32) -> f32 {
+    // Written so that a value that is not a number ends here too.
+    if !(x < 8.0) { return 1.0 }
+    if !(x > -8.0) { return -1.0 }
+    let sign: f32 = if x < 0.0 { -1.0 } else { 1.0 }
+    let a = std.f32.abs(x)
+    let i = std.f32.floor(0.5 + 25.0 * a)
+    let d = a - 0.04 * i
+    let y = TANSIG[i.to_u64()]
+    sign * (y + d * (1.0 - y * y) * (1.0 - y * d))
+}
+
+@inline
+priv fn bend(curve: Curve, x: f32) -> f32 {
+    let v = x * 0.00390625
+    match curve {
+        .Tanh => tansig(v)
+        .Sigmoid => 0.5 + 0.5 * tansig(0.5 * v)
+        .Relu => if v > 0.0 { v } else { 0.0 }
+    }
+}
+
+/// Adds the columns of `w` from row `first`, each times its input, to `out`. Whole runs of 8 rows, then the rest.
+priv fn weigh(w: [f32], stride: u64, first: u64, rows: u64, input: [f32], inputs: u64, mut out: [f32]) {
+    let whole = rows - rows % 8
+    let i: u64 = 0
+    // Four columns at a time, so that `out` is read and written less often.
+    while i + 4 <= inputs {
+        let a = std.simd.f32x8.splat(input[i])
+        let b = std.simd.f32x8.splat(input[i + 1])
+        let c = std.simd.f32x8.splat(input[i + 2])
+        let d = std.simd.f32x8.splat(input[i + 3])
+        let at = i * stride + first
+        let j: u64 = 0
+        while j < whole {
+            let sum = std.simd.f32x8.load_slice(out, j)
+            sum = std.simd.f32x8.fma(std.simd.f32x8.load_slice(w, at + j), a, sum)
+            sum = std.simd.f32x8.fma(std.simd.f32x8.load_slice(w, at + stride + j), b, sum)
+            sum = std.simd.f32x8.fma(std.simd.f32x8.load_slice(w, at + 2 * stride + j), c, sum)
+            sum = std.simd.f32x8.fma(std.simd.f32x8.load_slice(w, at + 3 * stride + j), d, sum)
+            std.simd.f32x8.store_slice(sum, mut out, j)
+            j += 8
+        }
+        for k in whole..rows {
+            out[k] = out[k] + w[at + k] * input[i] + w[at + stride + k] * input[i + 1] + w[at + 2 * stride + k] * input[i + 2] + w[at + 3 * stride + k] * input[i + 3]
+        }
+        i += 4
+    }
+    while i < inputs {
+        let at = i * stride + first
+        for k in 0..rows { out[k] = out[k] + w[at + k] * input[i] }
+        i += 1
+    }
+}
+
+priv fn Layer.plain(l: Layer, input: [f32], mut out: [f32]) {
+    for i in 0..l.rows { out[i] = l.bias[i] }
+    weigh(l.input, l.rows, 0, l.rows, input, l.inputs, mut out)
+    for i in 0..l.rows { out[i] = bend(l.curve, out[i]) }
+}
+
+priv fn Layer.gated(l: Layer, input: [f32], mut state: [f32], mut z: [f32], mut r: [f32], mut h: [f32]) {
+    let n = l.rows
+    for i in 0..n {
+        z[i] = l.bias[i]
+        r[i] = l.bias[n + i]
+        h[i] = l.bias[2 * n + i]
+    }
+    weigh(l.input, 3 * n, 0, n, input, l.inputs, mut z)
+    weigh(l.again, 3 * n, 0, n, state, n, mut z)
+    weigh(l.input, 3 * n, n, n, input, l.inputs, mut r)
+    weigh(l.again, 3 * n, n, n, state, n, mut r)
+    for i in 0..n {
+        z[i] = bend(.Sigmoid, z[i])
+        r[i] = state[i] * bend(.Sigmoid, r[i])
+    }
+    weigh(l.input, 3 * n, 2 * n, n, input, l.inputs, mut h)
+    weigh(l.again, 3 * n, 2 * n, n, r, n, mut h)
+    for i in 0..n { state[i] = z[i] * state[i] + (1.0 - z[i]) * bend(l.curve, h[i]) }
+}
+
+/// The gain of each band for these features, and how sure it is of a voice.
+fn Network.run(mut n: Network, features: [f32], mut gains: [f32]) -> f32 {
+    let a = n.dense.rows
+    let b = n.voice.rows
+    let c = n.noise.rows
+    n.dense.plain(features, mut n.into)
+    n.voice.gated(n.into, mut n.voice_state, mut n.z, mut n.r, mut n.h)
+    let speech: [f32; 1] = [0.0]
+    n.speech.plain(n.voice_state, mut speech)
+
+    for i in 0..b { n.into[a + i] = n.voice_state[i] }
+    for i in 0..FEATURES { n.into[a + b + i] = features[i] }
+    n.noise.gated(n.into, mut n.noise_state, mut n.z, mut n.r, mut n.h)
+
+    for i in 0..b { n.into[i] = n.voice_state[i] }
+    for i in 0..c { n.into[b + i] = n.noise_state[i] }
+    for i in 0..FEATURES { n.into[b + c + i] = features[i] }
+    n.denoise.gated(n.into, mut n.denoise_state, mut n.z, mut n.r, mut n.h)
+    n.gains.plain(n.denoise_state, mut gains)
+    speech[0]
+}

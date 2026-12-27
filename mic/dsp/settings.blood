@@ -1,0 +1,47 @@
+/// What the user set of a filter, with the names the files of Better Mic have always had.
+namespace mic.dsp
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Dehum, Denoise, Gate, Expander, Eq, Compressor, Upward, Limiter, Gain, Delay, Polarity }
+
+@derive(Eq, Show)
+pub enum Value { Number { n: f64 }, Text { t: str } }
+
+@derive(Eq, Show)
+pub struct Param { pub key: str, pub value: Value }
+
+/// One filter of the chain.
+@derive(Eq, Show)
+pub struct Filter {
+    /// Stays the same while the filter moves in the chain, so that its sound goes on without a gap.
+    pub id: str
+    pub kind: Kind
+    pub on: bool
+    pub params: Vec<Param>
+}
+
+pub fn Filter.number(f: Filter, key: str, otherwise: f64) -> f64 {
+    for p in f.params {
+        if p.key == key { return if p.value is .Number { n } { n } else { otherwise } }
+    }
+    otherwise
+}
+
+pub fn Filter.text(f: Filter, key: str, otherwise: str) -> str {
+    for p in f.params {
+        if p.key == key { return if p.value is .Text { t } { t.clone() } else { otherwise.clone() } }
+    }
+    otherwise.clone()
+}
+
+fn Filter.f(f: Filter, key: str, otherwise: f32) -> f32 { f.number(key, otherwise.to_f64()).to_f32() }
+
+pub fn Filter.set(mut f: Filter, key: str, move value: Value) {
+    for i in 0..f.params.len() {
+        if f.params[i].key == key {
+            f.params[i].value = value
+            return
+        }
+    }
+    f.params.push(Param { key: key.clone(), value })
+}

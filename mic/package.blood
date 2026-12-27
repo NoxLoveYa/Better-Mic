@@ -1,0 +1,10 @@
+/// `mic`: everything of Better Mic but its window: the filters, the sound of Windows, the lights and what is saved.
+Package {
+    name: "mic"
+    version: "1.0.0"
+    ffi: .Some { value: Ffi {
+        symbols: ["mic_weights", "@indirect", "GetLastError", "CloseHandle", "CreateEventW", "SetEvent", "ResetEvent", "WaitForSingleObject", "WaitForMultipleObjects", "FormatMessageW", "lstrlenW", "RtlMoveMemory", "LocalAlloc", "LocalFree", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoTaskMemFree", "PropVariantClear", "AvSetMmThreadCharacteristicsW", "AvRevertMmThreadCharacteristics", "LoadLibraryExW", "FreeLibrary", "GetProcAddress", "SetEnvironmentVariableW", "CreatePipe", "SetHandleInformation", "CreateProcessW", "GetExitCodeProcess", "TerminateProcess", "CreateFileW", "ReadFile", "WriteFile", "GetOverlappedResult", "CancelIoEx"]
+        common: Link { c_sources: ["native/data.c"], c_flags: ["-std=c23"] }
+        windows: Link { libs: ["ole32", "avrt", "kernel32"] }
+    } }
+}

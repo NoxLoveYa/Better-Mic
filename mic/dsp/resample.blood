@@ -1,0 +1,39 @@
+/// Changes the rate of sound while it runs. `step`, the samples that go in for one that comes out, can be moved a little
+/// at any time: two devices never have quite the same clock.
+///
+/// Each sample is read from a curve through its four neighbours (Hermite). It comes one sample later than a straight
+/// line would give it, and keeps the treble far better.
+namespace mic.dsp
+
+pub struct Resampler {
+    pub step: f64
+    priv at: f64 = 0.0
+    priv a: f32 = 0.0
+    priv b: f32 = 0.0
+    priv c: f32 = 0.0
+}
+
+/// Sound passes unchanged, one sample late.
+pub fn Resampler.none() -> Resampler { Resampler { step: 1.0 } }
+
+pub fn Resampler.new(from: f64, to: f64) -> Resampler { Resampler { step: from / to } }
+
+/// Adds what comes out for `x` to `out`.
+pub fn Resampler.push(mut r: Resampler, x: [f32], mut out: Vec<f32>) {
+    for d in x {
+        if r.at < 1.0 {
+            let k1 = (r.c - r.a) * 0.5
+            let k2 = r.a - 2.5 * r.b + 2.0 * r.c - 0.5 * d
+            let k3 = (d - r.a) * 0.5 + 1.5 * (r.b - r.c)
+            while r.at < 1.0 {
+                let t = r.at.to_f32()
+                out.push(((k3 * t + k2) * t + k1) * t + r.b)
+                r.at += r.step
+            }
+        }
+        r.at -= 1.0
+        r.a = r.b
+        r.b = r.c
+        r.c = d
+    }
+}

@@ -1,0 +1,42 @@
+namespace mic.dsp
+
+priv fn test_signal() -> Vec<f32> {
+    let x = Vec.with_capacity<f32>(N)
+    let s: u64 = 9
+    for i in 0..N {
+        s = (s * 48271) % 2147483647
+        x.push((s % 2000).to_f32() / 1000.0 - 1.0 + std.f32.sin(i.to_f32() * 0.05))
+    }
+    x
+}
+
+test "the bins are those of the slow way" {
+    let x = test_signal()
+    let f = Fft.new()
+    let re = Vec.filled<f32>(481, 0.0)
+    let im = Vec.filled<f32>(481, 0.0)
+    f.forward(x, mut re, mut im)
+    let worst: f64 = 0.0
+    for k in 0..=480u64 {
+        let a: f64 = 0.0
+        let b: f64 = 0.0
+        for i in 0..N {
+            let w = std.f64.TAU * ((i * k) % N).to_f64() / 960.0
+            a += x[i].to_f64() * std.f64.cos(w)
+            b -= x[i].to_f64() * std.f64.sin(w)
+        }
+        worst = std.f64.max(worst, std.f64.abs(a - re[k].to_f64()) + std.f64.abs(b - im[k].to_f64()))
+    }
+    assert worst < 0.001
+}
+
+test "there and back is 480 times the sound" {
+    let x = test_signal()
+    let f = Fft.new()
+    let re = Vec.filled<f32>(481, 0.0)
+    let im = Vec.filled<f32>(481, 0.0)
+    let y = Vec.filled<f32>(N, 0.0)
+    f.forward(x, mut re, mut im)
+    f.back(re, im, mut y)
+    for i in 0..N { assert std.f32.abs(y[i] / 480.0 - x[i]) < 0.00001 }
+}

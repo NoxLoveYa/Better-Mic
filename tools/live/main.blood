@@ -1,0 +1,51 @@
+/// `live devices` lists what is there. `live run <seconds> <from> <to> [preset.json] [preview]` runs the engine; a device
+/// is a part of its name, or `-` for the one Windows uses.
+namespace live
+
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+fn pick(list: [mic.win.Device], part: str) -> str {
+    for d in list { if part != "-" && std.text.contains(std.text.lower(d.name), std.text.lower(part)) { return d.id.clone() } }
+    ""
+}
+
+fn run(a: [str]) needs { std.sys.Host, std.sys.Threads, mic.win.Win, mic.win.Call, mic.dsp.Data } fails { mic.win.Refused } {
+    let all = mic.win.devices()?
+    if a[0] == "devices" {
+        for d in all.inputs { say("in   ${d.name}  ${if d.id == all.default_in { "*" } else { "" }}") }
+        for d in all.outputs { say("out  ${d.name}  ${if d.id == all.default_out { "*" } else { "" }}") }
+        let n = mic.win.nvidia()
+        say("nvidia ${n.there}: ${n.detail}")
+        return
+    }
+    let seconds = std.text.parse_u64(a[1]) catch { _ => 5 }
+    let chain = if a.len > 4 { try { mic.dsp.read_chain(std.json.Value.parse(std.sys.Fs.read_text(a[4])?)?, "f", true) } catch { _ => [] } } else { [] }
+    let e = mic.win.Engine.open()
+    e.chain(chain)
+    e.start(pick(all.inputs, a[2]), pick(all.outputs, a[3]))
+    if a.len > 5 { e.preview(true) }
+    let t = std.perf.now_ns()
+    let first: u64 = 0
+    for i in 0..seconds * 4 {
+        std.time.sleep(std.time.millis(250))
+        let n = e.read()
+        say("${(std.perf.now_ns() - t) / 1000000} ms ${n.run} alone ${n.alone} heard ${n.heard.peak} sent ${n.sent.peak} waits ${n.waiting} missed ${n.missed} load ${n.load} ${n.cleaner} preview ${n.preview} ${n.preview_failure}")
+        if i == 3 { first = n.missed }
+    }
+    say("missed after the first second: ${e.read().missed - first}")
+    e.close()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.Threads.Live, std.Unsafe } {
+        provide { mic.win.Win, mic.win.Call, mic.dsp.Data } {
+            let a = std.os.args()
+            if a.len() == 0 { return 2 }
+            try { run(a[0..])? } catch { mic.win.Refused { why } => {
+                say(why)
+                return 1
+            } }
+        }
+    }
+    0
+}

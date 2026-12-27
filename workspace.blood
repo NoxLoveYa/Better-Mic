@@ -1,0 +1,4 @@
+/// `mic` is the sound and the lights, `app` the window.
+Workspace {
+    members: ["mic", "tools/chain", "tools/live"]
+}

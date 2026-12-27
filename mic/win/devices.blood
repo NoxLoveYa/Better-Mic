@@ -1,0 +1,124 @@
+/// The microphones and outputs of this PC.
+namespace mic.win
+
+@derive(Eq, Show)
+pub struct Device { pub id: str, pub name: str }
+
+@derive(Eq, Show)
+pub struct Devices {
+    pub inputs: Vec<Device> = []
+    pub outputs: Vec<Device> = []
+    /// What Windows uses when nothing was chosen; empty when there is none.
+    pub default_in: str = ""
+    pub default_out: str = ""
+}
+
+const MULTITHREADED: u32 = 0
+const IN: u32 = 1
+const OUT: u32 = 0
+/// The ids Better Mic saves start with this.
+const PREFIX: str = "wasapi:"
+
+/// The object of Windows that knows the devices.
+fn finder() -> u64 needs { Win } fails { Refused } {
+    let class = guid(0xBCDE0395, 0xE52F, 0x467C, 0x8E3DC4579291692E)
+    let id = guid(0xA95664D2, 0x9614, 0x4F35, 0xA746DE8DB63617E6)
+    let out: u64 = 0
+    check(Win.com_make(class[0..], 0, 23, id[0..], mut out))?
+    out
+}
+
+/// The text Windows made for us at `at`, which is given back.
+priv fn taken(at: u64) -> str needs { Win } {
+    let s = text_at(at)
+    if at != 0 { Win.com_free(at) }
+    s
+}
+
+fn id_of(device: u64) -> str needs { Win, Call } {
+    let at: u64 = 0
+    if Call.get_u(slot(device, 5), device, mut at) < 0 { return "" }
+    "${PREFIX}${taken(at)}"
+}
+
+/// "Microphone (USB Audio Device)".
+fn name_of(device: u64) -> str needs { Win, Call } {
+    let store: u64 = 0
+    if Call.n_get_u(slot(device, 4), device, 0, mut store) < 0 { return "" }
+    let key: Vec<u8> = []
+    for b in guid(0xA45C254E, 0xDF1C, 0x4EFD, 0x802067D146A850E0) { key.push(b) }
+    for b in [14u8, 0, 0, 0] { key.push(b) }
+    let value: [u64; 3] = [0; 3]
+    let name = ""
+    if Call.property(slot(store, 5), store, key[0..], mut value[0..]) >= 0 {
+        // 31 is a text; the rest is for numbers and lists.
+        if (value[0] & 0xFFFF) == 31 { name = text_at(value[1]) }
+        let _ = Win.clear_value(mut value[0..])
+    }
+    release(store)
+    name
+}
+
+fn default_id(finder: u64, flow: u32) -> str needs { Win, Call } {
+    let device: u64 = 0
+    if Call.nn_get_u(slot(finder, 4), finder, flow, 0, mut device) < 0 { return "" }
+    let id = id_of(device)
+    release(device)
+    id
+}
+
+priv fn all(finder: u64, flow: u32) -> Vec<Device> needs { Win, Call } fails { Refused } {
+    let list: u64 = 0
+    check(Call.nn_get_u(slot(finder, 3), finder, flow, 1, mut list))?
+    let out: Vec<Device> = []
+    let n: u32 = 0
+    let _ = Call.get_n(slot(list, 3), list, mut n)
+    for i in 0..n {
+        let device: u64 = 0
+        if Call.n_get_u(slot(list, 4), list, i, mut device) < 0 { continue }
+        let id = id_of(device)
+        let name = name_of(device)
+        release(device)
+        if id != "" { out.push(Device { name: if name == "" { id.clone() } else { name }, id }) }
+    }
+    release(list)
+    out
+}
+
+/// What is plugged in and turned on.
+pub fn devices() -> Devices needs { Win, Call } fails { Refused } {
+    let started = Win.com_start(0, MULTITHREADED) >= 0
+    let end: Result<Devices, str> = try {
+        let f = finder()?
+        let out: Result<Devices, str> = try { .Ok(Devices { inputs: all(f, IN)?, outputs: all(f, OUT)?, default_in: default_id(f, IN), default_out: default_id(f, OUT) }) } catch { Refused { why } => .Err(why) }
+        release(f)
+        out
+    } catch { Refused { why } => .Err(why) }
+    if started { Win.com_end() }
+    match end {
+        .Ok(d) => d
+        .Err(why) => fail Refused { why }
+    }
+}
+
+/// The name of the output with this id, or of the one Windows uses.
+fn name_with(finder: u64, id: str) -> str needs { Win, Call } {
+    let device = find_device(finder, id, OUT) catch { _ => 0 }
+    if device == 0 { return "" }
+    let name = name_of(device)
+    release(device)
+    name
+}
+
+/// The device with this id, or the one Windows uses when the id is empty.
+fn find_device(finder: u64, id: str, flow: u32) -> u64 needs { Win, Call } fails { Refused } {
+    let device: u64 = 0
+    if id == "" {
+        check(Call.nn_get_u(slot(finder, 4), finder, flow, 0, mut device))?
+    } else {
+        let bare = std.text.strip_prefix(id, PREFIX) catch { _ => id.clone() }
+        let text = wide(bare)
+        check(Call.text_get_u(slot(finder, 5), finder, text[0..], mut device))?
+    }
+    device
+}

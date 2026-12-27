@@ -1,0 +1,29 @@
+/// Levels and times of the filters.
+namespace mic.dsp
+
+/// Every filter works on 10 ms of mono sound at 48 kHz.
+pub const RATE: f32 = 48000.0
+pub const FRAME: u64 = 480
+
+/// exp2 and log2 instead of powers of ten: the same to a millionth, and they run for every sample.
+@inline
+pub fn from_db(db: f32) -> f32 { std.f32.exp2(db * 0.16609640474436813) }
+
+/// Never below -120 dB.
+@inline
+pub fn to_db(x: f32) -> f32 { 6.020599913279624 * std.f32.log2(std.f32.max(x, 0.000001)) }
+
+/// What is left of a step after one sample, for a time constant in milliseconds.
+fn slow(ms: f32) -> f32 { if ms <= 0.0 { 0.0 } else { std.f32.exp(-1.0 / (ms * 0.001 * RATE)) } }
+
+/// Follows the peaks: up at once, down within some 5 ms.
+@derive(Copy)
+struct Peak { top: f32 = 0.0, fall: f32 }
+
+fn Peak.new() -> Peak { Peak { fall: slow(5.0) } }
+
+@inline
+fn Peak.db(mut p: Peak, x: f32) -> f32 {
+    p.top = std.f32.max(std.f32.abs(x), p.top * p.fall)
+    to_db(p.top)
+}

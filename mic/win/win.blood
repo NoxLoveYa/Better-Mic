@@ -1,0 +1,155 @@
+/// What Better Mic calls of Windows, and small helpers around it.
+namespace mic.win
+
+pub shareable extern service Win {
+    @target(os: "windows") fn last_error() -> u32 = "GetLastError"
+    @target(os: "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os: "windows") fn event(security: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    @target(os: "windows") fn set_event(handle: u64) -> i32 = "SetEvent"
+    @target(os: "windows") fn reset_event(handle: u64) -> i32 = "ResetEvent"
+    @target(os: "windows") fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    @target(os: "windows") fn wait_any(count: u32, @ptr handles: [u64], all: i32, ms: u32) -> u32 = "WaitForMultipleObjects"
+    @target(os: "windows") fn message(flags: u32, from: u64, id: u32, language: u32, @ptr mut to: [u16], size: u32, args: u64) -> u32 = "FormatMessageW"
+
+    @target(os: "windows") fn text_length(at: u64) -> i32 = "lstrlenW"
+    @target(os: "windows") fn read_u8(@ptr mut to: [u8], at: u64, bytes: u64) = "RtlMoveMemory"
+    @target(os: "windows") fn read_u16(@ptr mut to: [u16], at: u64, bytes: u64) = "RtlMoveMemory"
+    @target(os: "windows") fn read_u64(@ptr mut to: [u64], at: u64, bytes: u64) = "RtlMoveMemory"
+    @target(os: "windows") fn read_f32(@ptr mut to: [f32], at: u64, bytes: u64) = "RtlMoveMemory"
+    @target(os: "windows") fn write_f32(at: u64, @ptr from: [f32], bytes: u64) = "RtlMoveMemory"
+    @target(os: "windows") fn alloc(flags: u32, bytes: u64) -> u64 = "LocalAlloc"
+    @target(os: "windows") fn free(at: u64) -> u64 = "LocalFree"
+    @target(os: "windows") fn write_u8(at: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
+
+    @target(os: "windows") fn com_start(reserved: u64, how: u32) -> i32 = "CoInitializeEx"
+    @target(os: "windows") fn com_end() = "CoUninitialize"
+    @target(os: "windows") fn com_make(@ptr class: [u8], outer: u64, where_: u32, @ptr id: [u8], mut out: u64) -> i32 = "CoCreateInstance"
+    @target(os: "windows") fn com_free(at: u64) = "CoTaskMemFree"
+    @target(os: "windows") fn clear_value(@ptr mut value: [u64]) -> i32 = "PropVariantClear"
+    @target(os: "windows") fn audio_thread(@ptr task: [u16], mut index: u32) -> u64 = "AvSetMmThreadCharacteristicsW"
+    @target(os: "windows") fn plain_thread(handle: u64) -> i32 = "AvRevertMmThreadCharacteristics"
+
+    @target(os: "windows") fn library(@ptr path: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    @target(os: "windows") fn drop_library(at: u64) -> i32 = "FreeLibrary"
+    @target(os: "windows") fn function(library: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+    @target(os: "windows") fn set_var(@ptr name: [u16], @ptr value: [u16]) -> i32 = "SetEnvironmentVariableW"
+
+    @target(os: "windows") fn make_pipe(mut read: u64, mut write: u64, @ptr security: [u64], size: u32) -> i32 = "CreatePipe"
+    @target(os: "windows") fn inherit(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation"
+    @target(os: "windows") fn start(app: u64, @ptr mut line: [u16], process: u64, thread: u64, inherit: i32, flags: u32, env: u64, dir: u64, @ptr startup: [u64], @ptr mut info: [u64]) -> i32 = "CreateProcessW"
+    @target(os: "windows") fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    @target(os: "windows") fn end_process(process: u64, code: u32) -> i32 = "TerminateProcess"
+
+    @target(os: "windows") fn open_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os: "windows") fn read_file(file: u64, @ptr mut to: [u8], size: u32, done: u64, @ptr over: Option<[u64]>) -> i32 = "ReadFile"
+    @target(os: "windows") fn write_file(file: u64, @ptr from: [u8], size: u32, done: u64, @ptr over: Option<[u64]>) -> i32 = "WriteFile"
+    @target(os: "windows") fn over_done(file: u64, @ptr over: [u64], mut done: u32, wait: i32) -> i32 = "GetOverlappedResult"
+    @target(os: "windows") fn cancel(file: u64, over: u64) -> i32 = "CancelIoEx"
+}
+
+/// Calls through an address: the methods of COM objects, and the functions of NVIDIA's library.
+pub shareable extern service Call {
+    @indirect fn a0(fp: u64, me: u64) -> i32;
+    @indirect fn a_u(fp: u64, me: u64, a: u64) -> i32;
+    @indirect fn a_n(fp: u64, me: u64, a: u32) -> i32;
+    @indirect fn a_nn(fp: u64, me: u64, a: u32, b: u32) -> i32;
+    @indirect fn get_n(fp: u64, me: u64, mut out: u32) -> i32;
+    @indirect fn get_u(fp: u64, me: u64, mut out: u64) -> i32;
+    @indirect fn get_ii(fp: u64, me: u64, mut a: i64, mut b: i64) -> i32;
+    @indirect fn n_get_u(fp: u64, me: u64, a: u32, mut out: u64) -> i32;
+    @indirect fn nn_get_u(fp: u64, me: u64, a: u32, b: u32, mut out: u64) -> i32;
+    @indirect fn text_get_u(fp: u64, me: u64, @ptr text: [u16], mut out: u64) -> i32;
+    @indirect fn id_get_u(fp: u64, me: u64, @ptr id: [u8], mut out: u64) -> i32;
+    @indirect fn activate(fp: u64, me: u64, @ptr id: [u8], where_: u32, params: u64, mut out: u64) -> i32;
+    @indirect fn property(fp: u64, me: u64, @ptr key: [u8], @ptr mut value: [u64]) -> i32;
+    @indirect fn initialize(fp: u64, me: u64, mode: u32, flags: u32, length: i64, period: i64, format: u64, session: u64) -> i32;
+    @indirect fn initialize_as(fp: u64, me: u64, mode: u32, flags: u32, length: i64, period: i64, @ptr format: [u64], session: u64) -> i32;
+    @indirect fn takes(fp: u64, me: u64, mode: u32, @ptr format: [u64], closest: u64) -> i32;
+    @indirect fn packet(fp: u64, me: u64, mut data: u64, mut frames: u32, mut flags: u32, at: u64, time: u64) -> i32;
+
+    @indirect fn nv_make(fp: u64, @ptr name: [u8], mut out: u64) -> i32;
+    @indirect fn nv_n(fp: u64, me: u64, @ptr name: [u8], value: u32) -> i32;
+    @indirect fn nv_f(fp: u64, me: u64, @ptr name: [u8], value: f32) -> i32;
+    @indirect fn nv_s(fp: u64, me: u64, @ptr name: [u8], @ptr value: [u8]) -> i32;
+    @indirect fn nv_get(fp: u64, me: u64, @ptr name: [u8], mut out: u32) -> i32;
+    @indirect fn nv_run(fp: u64, me: u64, @ptr from: [u64], @ptr to: [u64], samples: u32, channels: u32) -> i32;
+}
+
+/// Zero-terminated UTF-16.
+pub fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+
+/// UTF-16 up to the first zero.
+pub fn narrow(units: [u16]) -> str {
+    let n: u64 = 0
+    while n < units.len && units[n] != 0 { n += 1 }
+    std.sys.utf16_slice_to_utf8(units[0..n]) catch { _ => "" }
+}
+
+/// The text at an address, up to its zero.
+pub fn text_at(at: u64) -> str needs { Win } {
+    if at == 0 { return "" }
+    let n = Win.text_length(at)
+    if n <= 0 { return "" }
+    let units = Vec.filled<u16>(n.to_u64(), 0)
+    Win.read_u16(mut units, at, n.to_u64() * 2)
+    narrow(units)
+}
+
+/// The function `slot` of a COM object.
+@inline
+pub fn slot(object: u64, slot: u64) -> u64 needs { Win } {
+    let at: [u64; 1] = [0]
+    Win.read_u64(mut at[0..], object, 8)
+    let entry = at[0] + slot * 8
+    Win.read_u64(mut at[0..], entry, 8)
+    at[0]
+}
+
+pub fn release(object: u64) needs { Win, Call } {
+    if object != 0 { let _ = Call.a0(slot(object, 2), object) }
+}
+
+/// Something Windows would not do, in words for the user.
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+/// Goes on when `code` is no error.
+pub fn check(code: i32) needs { Win } fails { Refused } {
+    if code < 0 { fail Refused { why: why(code) } }
+}
+
+priv fn hex(n: u32) -> str {
+    let out: Vec<u8> = []
+    for i in 0..8 { out.push(std.enc.hex_digit_upper(((n >> (28 - 4 * i.to_u32())) & 15).to_u64())) }
+    std.text.from_utf8_lossy(out[0..])
+}
+
+/// What Windows says about an error, without its line end.
+pub fn why(code: i32) -> str needs { Win } {
+    let known = match code.to_u32() {
+        0x88890004 => "The device was unplugged or turned off."
+        0x8889000A => "Another app uses the device on its own."
+        0x88890008 => "The device does not take this sound format."
+        0x8889000F | 0x88890010 => "The Windows audio service is not running."
+        0x80070005 => "Windows does not let apps use this device. Look at Settings > Privacy & security > Microphone."
+        0x80070490 | 0x88890017 => "There is no such device."
+        _ => ""
+    }
+    if known != "" { return known }
+    let to = Vec.filled<u16>(512, 0)
+    let n = Win.message(0x1200, 0, code.to_u32(), 0, mut to, 512, 0)
+    if n == 0 { return "Error 0x${hex(code.to_u32())}." }
+    std.text.trim(narrow(to))
+}
+
+/// The 16 bytes of an id written `a-b-c-d`, `d` being the last two groups.
+pub fn guid(a: u32, b: u16, c: u16, d: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    for i in 0..4 { out[i] = (a >> (8 * i.to_u32())).to_u8() }
+    for i in 0..2 {
+        out[4 + i] = (b >> (8 * i).to_u16()).to_u8()
+        out[6 + i] = (c >> (8 * i).to_u16()).to_u8()
+    }
+    for i in 0..8 { out[8 + i] = (d >> (56 - 8 * i.to_u32())).to_u8() }
+    out
+}

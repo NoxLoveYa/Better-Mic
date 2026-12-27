@@ -1,0 +1,114 @@
+/// The filters one after the other.
+namespace mic.dsp
+
+/// A filter at work. Only what its kind needs is there.
+struct Slot {
+    id: str
+    kind: Kind
+    on: bool
+    level: Level
+    eq: Eq3
+    line: Vec<Line>
+    hum: Vec<Dehum>
+    noise: Vec<Denoise>
+}
+
+pub struct Chain {
+    priv slots: Vec<Slot> = []
+    priv tokens: u64 = 0
+    /// Effects of NVIDIA nobody uses any more.
+    priv gone: Vec<mic.win.Nv> = []
+}
+
+pub fn Chain.new() -> Chain { Chain {} }
+
+priv fn Slot.new(f: Filter) -> Slot needs { Data } {
+    let s = Slot { id: f.id.clone(), kind: f.kind, on: f.on, level: Level.new(f.kind), eq: Eq3.new(), line: [], hum: [], noise: [] }
+    match f.kind {
+        .Delay => s.line.push(Line.new())
+        .Dehum => s.hum.push(Dehum.new())
+        .Denoise => s.noise.push(Denoise.new())
+        _ => {}
+    }
+    s
+}
+
+/// Takes the filters over. One that was there before with the same id goes on where it was.
+pub fn Chain.apply(mut c: Chain, filters: [Filter]) needs { Data, mic.win.Win, mic.win.Call } {
+    let old = std.mem.take(mut c.slots)
+    for f in filters {
+        let found = old.find_index { s => s.id == f.id && s.kind == f.kind }
+        let s = if found is .Some(i) { (old.swap_remove(i) catch { _ => Slot.new(f) }) } else { Slot.new(f) }
+        s.on = f.on
+        s.level.set(f)
+        match f.kind {
+            .Eq => s.eq.set(f)
+            .Delay => s.line[0].set(f)
+            .Dehum => s.hum[0].set(f)
+            .Denoise => s.noise[0].set(f)
+            _ => {}
+        }
+        c.slots.push(s)
+    }
+    for s in old { for d in s.noise { if d.effect is .Some(e) { c.gone.push(e) } } }
+}
+
+/// A filter that wants the effect of NVIDIA: its name, and how strong the effect is to be. Each is told once.
+pub fn Chain.wants(mut c: Chain) -> Option<(u64, f32)> {
+    for i in 0..c.slots.len() {
+        if c.slots[i].noise.len() == 0 { continue }
+        let d = c.slots[i].noise[0]
+        if !d.nvidia || d.asked { continue }
+        c.tokens += 1
+        c.slots[i].noise[0].asked = true
+        c.slots[i].noise[0].token = c.tokens
+        return .Some((c.tokens, c.slots[i].noise[0].mix))
+    }
+    .None
+}
+
+/// The effect for the filter with this name.
+pub fn Chain.give(mut c: Chain, token: u64, effect: mic.win.Nv) needs { mic.win.Win, mic.win.Call } {
+    for i in 0..c.slots.len() {
+        if c.slots[i].noise.len() == 0 || c.slots[i].noise[0].token != token { continue }
+        effect.strength(c.slots[i].noise[0].mix)
+        c.slots[i].noise[0].effect = .Some(effect)
+        return
+    }
+    c.gone.push(effect)
+}
+
+/// The effects that are to be given back.
+pub fn Chain.drop_gone(mut c: Chain) -> Vec<mic.win.Nv> { std.mem.take(mut c.gone) }
+
+/// Whether the noise is removed by NVIDIA now.
+pub fn Chain.on_nvidia(c: Chain) -> bool {
+    for s in c.slots { if s.on && s.noise.len() > 0 && s.noise[0].nvidia && s.noise[0].effect is .Some(_) { return true } }
+    false
+}
+
+/// Whether a filter that is on asks for NVIDIA.
+pub fn Chain.asks_nvidia(c: Chain) -> bool {
+    for s in c.slots { if s.on && s.noise.len() > 0 && s.noise[0].nvidia { return true } }
+    false
+}
+
+/// `x` is exactly one frame.
+pub fn Chain.run(mut c: Chain, mut x: [f32]) needs { mic.win.Win, mic.win.Call } {
+    for i in 0..c.slots.len() {
+        if !c.slots[i].on { continue }
+        match c.slots[i].kind {
+            .Dehum => c.slots[i].hum[0].run(mut x)
+            .Denoise => c.slots[i].noise[0].run(mut x)
+            .Gate => c.slots[i].level.gate(mut x)
+            .Expander => c.slots[i].level.expand(mut x)
+            .Eq => c.slots[i].eq.run(mut x)
+            .Compressor => c.slots[i].level.compress(mut x)
+            .Upward => c.slots[i].level.lift(mut x)
+            .Limiter => c.slots[i].level.limit(mut x)
+            .Gain => c.slots[i].level.gain(mut x)
+            .Delay => c.slots[i].line[0].run(mut x)
+            .Polarity => { for k in 0..x.len { x[k] = -x[k] } }
+        }
+    }
+}

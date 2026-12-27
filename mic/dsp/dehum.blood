@@ -1,0 +1,189 @@
+/// Takes the hum of the mains out: a narrow notch at 50 or 60 Hz and at its harmonics. On `auto` it finds out in the pauses
+/// which of the two it is.
+namespace mic.dsp
+
+const NOTCHES: u64 = 8
+/// One second, so that each frequency looked at is exactly 1 Hz wide.
+priv const BLOCK: u64 = 48000
+/// A frame is speech when it has more than this many times the energy of the quietest frame of the last seconds. A steady
+/// hum is its own floor and stays quiet at any level.
+priv const SPEECH: f64 = 4.0
+priv const FLOORS: u64 = 4
+priv const FLOOR_FRAMES: u64 = 100
+/// Above some -20 dBFS it is never a pause: no hum is that loud, and a steady tone is not taken for one.
+priv const LOUD: f64 = 0.01
+/// One of the two has to be 6 dB stronger, carry a part of all there is, and be there at all (-100 dBFS)...
+priv const MARGIN: f64 = 3.98
+priv const SHARE: f64 = 0.02
+priv const LEAST: f64 = 1e-10
+/// ...for this many seconds in a row.
+priv const VOTES: u64 = 3
+
+/// In 64 bits, for a notch this narrow at 50 Hz is not stable in 32.
+@derive(Copy)
+struct Notch { b0: f64 = 1.0, b1: f64 = 0.0, a1: f64 = 0.0, a2: f64 = 0.0, z1: f64 = 0.0, z2: f64 = 0.0 }
+
+priv fn Notch.set(mut n: Notch, at: f64, q: f64) {
+    let w = std.f64.TAU * at / 48000.0
+    let c = std.f64.cos(w)
+    let al = std.f64.sin(w) / (2.0 * q)
+    let a0 = 1.0 + al
+    n.b0 = 1.0 / a0
+    n.b1 = -2.0 * c / a0
+    n.a1 = n.b1
+    n.a2 = (1.0 - al) / a0
+}
+
+@inline
+priv fn Notch.next(mut n: Notch, x: f64) -> f64 {
+    let y = n.b0 * x + n.z1
+    let a = n.b1 * x - n.a1 * y + n.z2
+    let b = n.b0 * x - n.a2 * y
+    // Silence would let these die out in numbers a processor is slow with.
+    n.z1 = if std.f64.abs(a) < 1e-30 { 0.0 } else { a }
+    n.z2 = if std.f64.abs(b) < 1e-30 { 0.0 } else { b }
+    y
+}
+
+struct Dehum {
+    notches: [Notch; 8]
+    /// The frequency now.
+    base: f64
+    count: u64
+    q: f64
+    auto: bool
+    /// Three harmonics of 50 Hz, then of 60 Hz, measured on what comes in.
+    turn: [f64; 6]
+    s1: [f64; 6]
+    s2: [f64; 6]
+    n: u64
+    energy: f64
+    votes: u64
+    floors: [f64; 4]
+    floor: u64
+    frames: u64
+}
+
+fn Dehum.new() -> Dehum {
+    let turn: [f64; 6] = [0.0; 6]
+    for i in 0..6 {
+        let f: f64 = if i < 3 { 50.0 } else { 60.0 }
+        turn[i] = 2.0 * std.f64.cos(std.f64.TAU * f * (i % 3 + 1).to_f64() / 48000.0)
+    }
+    let none = Notch {}
+    let far = std.f64.INFINITY
+    Dehum {
+        notches: [none; 8], base: 50.0, count: 0, q: 0.0, auto: true
+        turn, s1: [0.0; 6], s2: [0.0; 6], n: 0, energy: 0.0, votes: 0
+        floors: [far, far, far, far], floor: 0, frames: 0
+    }
+}
+
+priv fn Dehum.again(mut d: Dehum) {
+    d.s1 = [0.0; 6]
+    d.s2 = [0.0; 6]
+    d.n = 0
+    d.energy = 0.0
+}
+
+priv fn Dehum.tune(mut d: Dehum, base: f64, count: u64, q: f64) {
+    if base == d.base && count == d.count && q == d.q { return }
+    for k in 0..NOTCHES {
+        let at = (k + 1).to_f64() * base
+        if at < 21600.0 { d.notches[k].set(at, q) }
+        // The notches at work keep their state, which rings a little and does not click; the others start fresh.
+        if k >= d.count {
+            d.notches[k].z1 = 0.0
+            d.notches[k].z2 = 0.0
+        }
+    }
+    d.base = base
+    d.count = count
+    d.q = q
+}
+
+fn Dehum.set(mut d: Dehum, f: Filter) {
+    // The frequency is a text in the files ("auto", "50"), and a number in very old ones.
+    let given = f.number("frequency", 0.0)
+    if given == 0.0 { given = std.num.parse_f64(f.text("frequency", "auto")) catch { _ => 0.0 } }
+    let auto = !(given > 0.0)
+    let near: f64 = if std.f64.abs(d.base - 50.0) < std.f64.abs(d.base - 60.0) { 50.0 } else { 60.0 }
+    let base = if auto { near } else { std.f64.clamp(given, 20.0, 400.0) }
+    if auto && !d.auto {
+        d.votes = 0
+        d.again()
+    }
+    d.auto = auto
+    let count = std.f64.clamp(std.f64.round(f.number("harmonics", 4.0)), 1.0, 8.0).to_u64()
+    d.tune(base, count, std.f64.clamp(f.number("q", 25.0), 1.0, 100.0))
+}
+
+priv fn Dehum.listen(mut d: Dehum, x: [f32]) {
+    let sum: f64 = 0.0
+    for i in 0..x.len { sum += x[i].to_f64() * x[i].to_f64() }
+    let power = sum / x.len.to_f64()
+
+    d.floors[d.floor] = std.f64.min(d.floors[d.floor], power)
+    d.frames += 1
+    if d.frames >= FLOOR_FRAMES {
+        d.frames = 0
+        d.floor = (d.floor + 1) % FLOORS
+        d.floors[d.floor] = std.f64.INFINITY
+    }
+    let least = std.f64.min(std.f64.min(d.floors[0], d.floors[1]), std.f64.min(d.floors[2], d.floors[3]))
+    if power > SPEECH * least || power > LOUD {
+        d.again()
+        return
+    }
+    for k in 0..6 {
+        let turn = d.turn[k]
+        let a = d.s1[k]
+        let b = d.s2[k]
+        for i in 0..x.len {
+            let s = x[i].to_f64() + turn * a - b
+            b = a
+            a = s
+        }
+        d.s1[k] = a
+        d.s2[k] = b
+    }
+    d.n += x.len
+    d.energy += sum
+    if d.n >= BLOCK {
+        d.decide()
+        d.again()
+    }
+}
+
+priv fn Dehum.decide(mut d: Dehum) {
+    let n = d.n.to_f64()
+    let power: [f64; 2] = [0.0; 2]
+    for k in 0..6 {
+        let a = d.s1[k]
+        let b = d.s2[k]
+        power[k / 3] = power[k / 3] + 2.0 * (a * a + b * b - d.turn[k] * a * b) / (n * n)
+    }
+    let now: u64 = if d.base == 50.0 { 0 } else { 1 }
+    let other = 1 - now
+    let p = power[other]
+    if !(p >= MARGIN * power[now] && p >= SHARE * d.energy / n && p >= LEAST) {
+        d.votes = 0
+        return
+    }
+    d.votes += 1
+    if d.votes >= VOTES {
+        d.votes = 0
+        d.tune(if other == 0 { 50.0 } else { 60.0 }, d.count, d.q)
+    }
+}
+
+fn Dehum.run(mut d: Dehum, mut x: [f32]) {
+    if d.auto { d.listen(x) }
+    let used: u64 = 0
+    while used < d.count && (used + 1).to_f64() * d.base < 21600.0 { used += 1 }
+    for i in 0..x.len {
+        let v = x[i].to_f64()
+        for k in 0..used { v = d.notches[k].next(v) }
+        x[i] = v.to_f32()
+    }
+}

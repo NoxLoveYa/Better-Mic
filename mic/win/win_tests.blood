@@ -1,0 +1,70 @@
+/// These listen to the real devices, so they run only when `MIC_TEST_OUT` names an output nothing else uses (a part of
+/// its name), and `MIC_TEST_IN` the microphone it feeds: "CABLE Input" and "CABLE Output" of VB-Cable. Never name a
+/// cable an app listens to: people would hear the test.
+namespace mic.win
+
+fn named(list: [Device], part: str) -> str {
+    for d in list { if std.text.contains(d.name, part) { return d.id.clone() } }
+    ""
+}
+
+fn tone(seconds: u64, hz: f64, loud: f32) -> Vec<f32> {
+    let x: Vec<f32> = []
+    for i in 0..seconds * 48000 { x.push(std.f64.sin(6.283185307179586 * hz * i.to_f64() / 48000.0).to_f32() * loud) }
+    x
+}
+
+fn mean(x: [f32]) -> f32 {
+    let s: f32 = 0.0
+    for v in x { s += v * v }
+    std.f32.sqrt(s / std.num.max(x.len, 1).to_f32())
+}
+
+fn catch_tone(out: str, alone: bool) -> Option<Heard> needs { Win, Call, std.sys.Threads, std.sys.Stdio } {
+    try { .Some(play_and_record(tone(1, 1000.0, 0.1), out, alone, out, true)?) } catch { Refused { why } => {
+        std.sys.Stdio.eprintln("refused: $why")
+        .None
+    } }
+}
+
+test "screen sharing does not hear a cable that is open alone" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.Unsafe } { provide { Win, Call } {
+        if std.sys.Env.var_non_empty("MIC_TEST_OUT") is .Some(part) {
+            let out = named((devices() catch { _ => Devices {} }).outputs, part)
+            assert out != ""
+            let shared = catch_tone(out, false)
+            assert shared is .Some(_)
+            if shared is .Some(h) {
+                assert !h.alone
+                assert mean(h.sound) > 0.02
+            }
+            // Windows may refuse the recording altogether; that is as good.
+            if catch_tone(out, true) is .Some(h) {
+                assert h.alone
+                assert mean(h.sound) < 0.001
+            }
+        }
+    } }
+}
+
+test "the cable carries the voice whole" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.Unsafe } { provide { Win, Call } {
+        if std.sys.Env.var_non_empty("MIC_TEST_OUT") is .Some(part) && std.sys.Env.var_non_empty("MIC_TEST_IN") is .Some(other) {
+            let all = devices() catch { _ => Devices {} }
+            let heard: Option<Heard> = try { .Some(play_and_record(tone(2, 1000.0, 0.25), named(all.outputs, part), true, named(all.inputs, other), false)?) } catch { Refused { .. } => .None }
+            assert heard is .Some(_)
+            if heard is .Some(h) {
+                assert h.alone
+                // A second in the middle: what a tone of 1 kHz leaves when its own turn before is taken away.
+                let n = h.rate.to_u64()
+                let turn = n / 1000
+                let from = n / 2
+                let left: Vec<f32> = []
+                for i in 0..n { left.push(h.sound[from + i] - h.sound[from + i - turn]) }
+                std.sys.Stdio.eprintln("rms ${mean(h.sound[from..from + n])}, not the tone ${mean(left)}")
+                assert mean(h.sound[from..from + n]) > 0.15
+                assert mean(left) < 0.001
+            }
+        }
+    } }
+}

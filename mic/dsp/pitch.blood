@@ -1,0 +1,211 @@
+/// How RNNoise finds the pitch of a voice: the shift at which the last 20 ms look most like what came before.
+namespace mic.dsp
+
+const LONGEST: u64 = 768
+const SHORTEST: u64 = 60
+const PITCH_FRAME: u64 = 960
+const PITCH_MEMORY: u64 = 1728
+
+struct Pitch {
+    period: u64
+    gain: f32
+    /// The sound at half the rate, 864 samples.
+    low: Vec<f32>
+    /// At a quarter of the rate: the newest part and all of it.
+    new4: Vec<f32>
+    all4: Vec<f32>
+    likeness: Vec<f32>
+    /// The energy of the frame for each shift.
+    energy: Vec<f32>
+}
+
+fn Pitch.new() -> Pitch {
+    Pitch {
+        period: 0, gain: 0.0
+        low: Vec.filled(PITCH_MEMORY / 2, 0.0)
+        new4: Vec.filled(PITCH_FRAME / 4, 0.0)
+        all4: Vec.filled(PITCH_FRAME / 4 + 147, 0.0)
+        likeness: Vec.filled(294, 0.0)
+        energy: Vec.filled(LONGEST / 2 + 1, 0.0)
+    }
+}
+
+/// The sum of the products of `n` samples from `x[a]` and `y[b]`.
+@inline
+priv fn product(x: [f32], a: u64, y: [f32], b: u64, n: u64) -> f32 {
+    let whole = n - n % 8
+    let sums = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i < whole {
+        sums = std.simd.f32x8.fma(std.simd.f32x8.load_slice(x, a + i), std.simd.f32x8.load_slice(y, b + i), sums)
+        i += 8
+    }
+    let sum = std.simd.f32x8.reduce_add(sums)
+    while i < n {
+        sum += x[a + i] * y[b + i]
+        i += 1
+    }
+    sum
+}
+
+priv fn near(x: u64, y: u64) -> bool { if x > y { x - y <= 2 } else { y - x <= 2 } }
+
+/// The two shifts with the largest likeness for their energy.
+priv fn best_two(likeness: [f32], count: u64, y: [f32], len: u64) -> (u64, u64) {
+    let best: (f32, f32, u64) = (-1.0, 0.0, 0)
+    let next: (f32, f32, u64) = (-1.0, 0.0, 1)
+    let energy: f32 = 1.0 + product(y, 0, y, 0, len)
+    for i in 0..count {
+        let c = likeness[i]
+        if c > 0.0 {
+            let num = c * c
+            if num * next.1 > next.0 * energy {
+                if num * best.1 > best.0 * energy {
+                    next = best
+                    best = (num, energy, i)
+                } else {
+                    next = (num, energy, i)
+                }
+            }
+        }
+        energy = std.f32.max(energy + y[i + len] * y[i + len] - y[i] * y[i], 1.0)
+    }
+    (best.2, next.2)
+}
+
+/// Halves the rate and flattens the spectrum, so that the pitch stands out more than the formants.
+priv fn Pitch.halve(mut p: Pitch, x: [f32]) {
+    let n = PITCH_MEMORY / 2
+    for i in 1..n { p.low[i] = ((x[2 * i - 1] + x[2 * i + 1]) / 2.0 + x[2 * i]) / 2.0 }
+    p.low[0] = (x[1] / 2.0 + x[0]) / 2.0
+
+    let same: [f32; 5] = [0.0; 5]
+    for k in 0..5 { same[k] = product(p.low, k, p.low, 0, n - k) }
+    same[0] = same[0] * 1.0001
+    for i in 1..5 {
+        let w = 0.008 * i.to_f32()
+        same[i] = same[i] - same[i] * w * w
+    }
+
+    let c: [f32; 4] = [0.0; 4]
+    if same[0] != 0.0 {
+        let error = same[0]
+        for i in 0..4 {
+            let sum: f32 = 0.0
+            for j in 0..i { sum += c[j] * same[i - j] }
+            sum += same[i + 1]
+            let k = -sum / error
+            c[i] = k
+            for j in 0..(i + 1) / 2 {
+                let a = c[j]
+                let b = c[i - 1 - j]
+                c[j] = a + k * b
+                c[i - 1 - j] = b + k * a
+            }
+            error = error - k * k * error
+            if error < 0.001 * same[0] { break }
+        }
+    }
+    let shrink: f32 = 1.0
+    for i in 0..4 {
+        shrink = shrink * 0.9
+        c[i] = c[i] * shrink
+    }
+    let f0 = c[0] + 0.8
+    let f1 = c[1] + 0.8 * c[0]
+    let f2 = c[2] + 0.8 * c[1]
+    let f3 = c[3] + 0.8 * c[2]
+    let f4 = 0.8 * c[3]
+    let m: (f32, f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0, 0.0)
+    for i in 0..n {
+        let v = p.low[i]
+        p.low[i] = v + f0 * m.0 + f1 * m.1 + f2 * m.2 + f3 * m.3 + f4 * m.4
+        m = (v, m.0, m.1, m.2, m.3)
+    }
+}
+
+/// The most likely shift, first at a quarter of the rate, then around the two best at half of it.
+priv fn Pitch.search(mut p: Pitch) -> u64 {
+    let start = LONGEST / 2
+    let quarter = PITCH_FRAME / 4
+    for j in 0..quarter { p.new4[j] = p.low[start + 2 * j] }
+    for j in 0..quarter + 147 { p.all4[j] = p.low[2 * j] }
+    for i in 0..147 { p.likeness[i] = product(p.new4, 0, p.all4, i, quarter) }
+    let (a, b) = best_two(p.likeness, 147, p.all4, quarter)
+    for i in 0..294 {
+        p.likeness[i] = if near(i, 2 * a) || near(i, 2 * b) {
+            std.f32.max(product(p.low, start, p.low, i, PITCH_FRAME / 2), -1.0)
+        } else { 0.0 }
+    }
+    let (best, _) = best_two(p.likeness, 294, p.low, PITCH_FRAME / 2)
+    if best > 0 && best < 293 {
+        let x = p.likeness[best - 1]
+        let y = p.likeness[best]
+        let z = p.likeness[best + 1]
+        if z - x > 0.7 * (y - x) { return 2 * best - 1 }
+        if x - z > 0.7 * (y - z) { return 2 * best + 1 }
+    }
+    2 * best
+}
+
+priv fn strength(xy: f32, xx: f32, yy: f32) -> f32 { xy / std.f32.sqrt(1.0 + xx * yy) }
+
+priv const SECOND: [u64; 16] = [0, 0, 3, 2, 3, 2, 5, 2, 3, 2, 3, 2, 5, 2, 3, 2]
+
+/// A shift of two or three periods looks as good as one: takes the shortest that is nearly as good.
+priv fn Pitch.single(mut p: Pitch, found: u64) -> (u64, f32) {
+    let low = SHORTEST / 2
+    let top = LONGEST / 2
+    let n = PITCH_FRAME / 2
+    let t0 = std.num.min(found / 2, top - 1)
+    let before = p.period / 2
+    let xx = product(p.low, top, p.low, top, n)
+    let xy = product(p.low, top, p.low, top - t0, n)
+    p.energy[0] = xx
+    let yy = xx
+    for i in 1..=top {
+        yy += p.low[top - i] * p.low[top - i] - p.low[top + n - i] * p.low[top + n - i]
+        p.energy[i] = std.f32.max(yy, 0.0)
+    }
+    yy = p.energy[t0]
+    let best_xy = xy
+    let best_yy = yy
+    let g0 = strength(xy, xx, yy)
+    let g = g0
+    let t = t0
+    for k in 2..=15u64 {
+        let t1 = (2 * t0 + k) / (2 * k)
+        if t1 < low { break }
+        let t2 = if k == 2 { if t1 + t0 > top { t0 } else { t0 + t1 } } else { (2 * SECOND[k] * t0 + k) / (2 * k) }
+        let sum = (product(p.low, top, p.low, top - t1, n) + product(p.low, top, p.low, top - t2, n)) / 2.0
+        let e = (p.energy[t1] + p.energy[t2]) / 2.0
+        let g1 = strength(sum, xx, e)
+        let off = if t1 > before { t1 - before } else { before - t1 }
+        let same: f32 = if off <= 1 { p.gain } else if off <= 2 && 5 * k * k < t0 { p.gain / 2.0 } else { 0.0 }
+        // A very short period is easily found by chance.
+        let need = if t1 < 3 * low { std.f32.max(0.85 * g0 - same, 0.4) } else { std.f32.max(0.7 * g0 - same, 0.3) }
+        if g1 > need {
+            best_xy = sum
+            best_yy = e
+            t = t1
+            g = g1
+        }
+    }
+    best_xy = std.f32.max(best_xy, 0.0)
+    let sure: f32 = if best_yy <= best_xy { 1.0 } else { best_xy / (best_yy + 1.0) }
+    let a = product(p.low, top, p.low, top + 1 - t, n)
+    let b = product(p.low, top, p.low, top - t, n)
+    let c = product(p.low, top, p.low, top - t - 1, n)
+    let whole = if c - a > 0.7 * (b - a) { 2 * t + 1 } else if a - c > 0.7 * (b - c) { 2 * t - 1 } else { 2 * t }
+    (std.num.max(whole, SHORTEST), std.f32.min(sure, g))
+}
+
+/// The period of the newest 20 ms of `x`, in samples; `x` holds `PITCH_MEMORY` of them.
+fn Pitch.find(mut p: Pitch, x: [f32]) -> u64 {
+    p.halve(x)
+    let shift = LONGEST - p.search()
+    let (period, gain) = p.single(shift)
+    p.period = period
+    p.gain = gain
+    period
+}

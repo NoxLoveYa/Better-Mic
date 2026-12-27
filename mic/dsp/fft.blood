@@ -1,0 +1,225 @@
+/// The Fourier transform of RNNoise: 960 real samples to 481 bins and back.
+namespace mic.dsp
+
+const N: u64 = 960
+const HALF: u64 = 480
+/// The steps of a 480 point transform; the short strides come first.
+priv const STEPS: [u64; 5] = [4, 4, 2, 3, 5]
+
+/// Tables and working space. One per denoiser, so nothing is shared between threads.
+pub struct Fft {
+    /// `cos` and `-sin` of `2 pi k / 960`, for k below 960.
+    priv wr: Vec<f32>
+    priv wi: Vec<f32>
+    priv ar: Vec<f32>
+    priv ai: Vec<f32>
+    priv br: Vec<f32>
+    priv bi: Vec<f32>
+}
+
+pub fn Fft.new() -> Fft {
+    let wr = Vec.with_capacity<f32>(N)
+    let wi = Vec.with_capacity<f32>(N)
+    for k in 0..N {
+        let a = std.f64.TAU * k.to_f64() / N.to_f64()
+        wr.push(std.f64.cos(a).to_f32())
+        wi.push((-std.f64.sin(a)).to_f32())
+    }
+    Fft {
+        wr, wi
+        ar: Vec.filled(HALF, 0.0), ai: Vec.filled(HALF, 0.0)
+        br: Vec.filled(HALF, 0.0), bi: Vec.filled(HALF, 0.0)
+    }
+}
+
+/// One step of the self sorting transform: `n` is the length still to split, `s` the stride so far.
+priv fn step(wr: [f32], wi: [f32], xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32], n: u64, s: u64, r: u64) {
+    let m = n / r
+    let turn = N / n
+    for p in 0..m {
+        let w1r = wr[p * turn]
+        let w1i = wi[p * turn]
+        let from = s * p
+        let to = s * r * p
+        let gap = s * m
+        if r == 2 {
+            for q in 0..s {
+                let a = from + q
+                let b = a + gap
+                let dr = xr[a] - xr[b]
+                let di = xi[a] - xi[b]
+                yr[to + q] = xr[a] + xr[b]
+                yi[to + q] = xi[a] + xi[b]
+                yr[to + s + q] = dr * w1r - di * w1i
+                yi[to + s + q] = dr * w1i + di * w1r
+            }
+        } else {
+            let w2r = wr[2 * p * turn]
+            let w2i = wi[2 * p * turn]
+            if r == 3 {
+                let h: f32 = 0.8660254037844386
+                for q in 0..s {
+                    let a = from + q
+                    let b = a + gap
+                    let c = b + gap
+                    let tr = xr[b] + xr[c]
+                    let ti = xi[b] + xi[c]
+                    let ur = xr[a] - 0.5 * tr
+                    let ui = xi[a] - 0.5 * ti
+                    let vr = h * (xi[b] - xi[c])
+                    let vi = -h * (xr[b] - xr[c])
+                    yr[to + q] = xr[a] + tr
+                    yi[to + q] = xi[a] + ti
+                    let er = ur + vr
+                    let ei = ui + vi
+                    yr[to + s + q] = er * w1r - ei * w1i
+                    yi[to + s + q] = er * w1i + ei * w1r
+                    let fr = ur - vr
+                    let fi = ui - vi
+                    yr[to + 2 * s + q] = fr * w2r - fi * w2i
+                    yi[to + 2 * s + q] = fr * w2i + fi * w2r
+                }
+            } else {
+                let w3r = wr[3 * p * turn]
+                let w3i = wi[3 * p * turn]
+                if r == 4 {
+                    for q in 0..s {
+                        let a = from + q
+                        let b = a + gap
+                        let c = b + gap
+                        let d = c + gap
+                        let sr = xr[a] + xr[c]
+                        let si = xi[a] + xi[c]
+                        let tr = xr[a] - xr[c]
+                        let ti = xi[a] - xi[c]
+                        let ur = xr[b] + xr[d]
+                        let ui = xi[b] + xi[d]
+                        let vr = xi[b] - xi[d]
+                        let vi = -(xr[b] - xr[d])
+                        yr[to + q] = sr + ur
+                        yi[to + q] = si + ui
+                        let er = tr + vr
+                        let ei = ti + vi
+                        yr[to + s + q] = er * w1r - ei * w1i
+                        yi[to + s + q] = er * w1i + ei * w1r
+                        let fr = sr - ur
+                        let fi = si - ui
+                        yr[to + 2 * s + q] = fr * w2r - fi * w2i
+                        yi[to + 2 * s + q] = fr * w2i + fi * w2r
+                        let gr = tr - vr
+                        let gi = ti - vi
+                        yr[to + 3 * s + q] = gr * w3r - gi * w3i
+                        yi[to + 3 * s + q] = gr * w3i + gi * w3r
+                    }
+                } else {
+                    let w4r = wr[4 * p * turn]
+                    let w4i = wi[4 * p * turn]
+                    let c1: f32 = 0.30901699437494745
+                    let c2: f32 = -0.8090169943749475
+                    let s1: f32 = 0.9510565162951535
+                    let s2: f32 = 0.5877852522924731
+                    for q in 0..s {
+                        let a = from + q
+                        let b = a + gap
+                        let c = b + gap
+                        let d = c + gap
+                        let e = d + gap
+                        let pr = xr[b] + xr[e]
+                        let pi = xi[b] + xi[e]
+                        let or = xr[c] + xr[d]
+                        let oi = xi[c] + xi[d]
+                        let mr = xr[b] - xr[e]
+                        let mi = xi[b] - xi[e]
+                        let nr = xr[c] - xr[d]
+                        let ni = xi[c] - xi[d]
+                        yr[to + q] = xr[a] + pr + or
+                        yi[to + q] = xi[a] + pi + oi
+                        let e1r = xr[a] + c1 * pr + c2 * or
+                        let e1i = xi[a] + c1 * pi + c2 * oi
+                        let o1r = s1 * mi + s2 * ni
+                        let o1i = -(s1 * mr + s2 * nr)
+                        let e2r = xr[a] + c2 * pr + c1 * or
+                        let e2i = xi[a] + c2 * pi + c1 * oi
+                        let o2r = s2 * mi - s1 * ni
+                        let o2i = -(s2 * mr - s1 * nr)
+                        let ar = e1r + o1r
+                        let ai = e1i + o1i
+                        yr[to + s + q] = ar * w1r - ai * w1i
+                        yi[to + s + q] = ar * w1i + ai * w1r
+                        let br = e2r + o2r
+                        let bi = e2i + o2i
+                        yr[to + 2 * s + q] = br * w2r - bi * w2i
+                        yi[to + 2 * s + q] = br * w2i + bi * w2r
+                        let cr = e2r - o2r
+                        let ci = e2i - o2i
+                        yr[to + 3 * s + q] = cr * w3r - ci * w3i
+                        yi[to + 3 * s + q] = cr * w3i + ci * w3r
+                        let dr = e1r - o1r
+                        let di = e1i - o1i
+                        yr[to + 4 * s + q] = dr * w4r - di * w4i
+                        yi[to + 4 * s + q] = dr * w4i + di * w4r
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Transforms what is in `a`; the answer is in `b`, for the number of steps is odd.
+priv fn Fft.half(mut f: Fft) {
+    let n = HALF
+    let s: u64 = 1
+    for i in 0..5 {
+        let r = STEPS[i]
+        if i % 2 == 0 {
+            step(f.wr, f.wi, f.ar, f.ai, mut f.br, mut f.bi, n, s, r)
+        } else {
+            step(f.wr, f.wi, f.br, f.bi, mut f.ar, mut f.ai, n, s, r)
+        }
+        n = n / r
+        s = s * r
+    }
+}
+
+/// The bins 0 to 480 of 960 real samples, not scaled.
+pub fn Fft.forward(mut f: Fft, x: [f32], mut re: [f32], mut im: [f32]) {
+    for k in 0..HALF {
+        f.ar[k] = x[2 * k]
+        f.ai[k] = x[2 * k + 1]
+    }
+    f.half()
+    for k in 0..=HALF {
+        let a = if k == HALF { 0 } else { k }
+        let b = if k == 0 { 0 } else { HALF - k }
+        let er = 0.5 * (f.br[a] + f.br[b])
+        let ei = 0.5 * (f.bi[a] - f.bi[b])
+        let or = 0.5 * (f.bi[a] + f.bi[b])
+        let oi = -0.5 * (f.br[a] - f.br[b])
+        re[k] = er + or * f.wr[k] - oi * f.wi[k]
+        im[k] = ei + or * f.wi[k] + oi * f.wr[k]
+    }
+    im[0] = 0.0
+    im[HALF] = 0.0
+}
+
+/// 960 samples from the bins 0 to 480, 480 times as large as what `forward` was given.
+pub fn Fft.back(mut f: Fft, re: [f32], im: [f32], mut x: [f32]) {
+    for k in 0..HALF {
+        let b = HALF - k
+        let er = 0.5 * (re[k] + re[b])
+        let ei = 0.5 * (im[k] - im[b])
+        let dr = 0.5 * (re[k] - re[b])
+        let di = 0.5 * (im[k] + im[b])
+        // Times the turn the other way round.
+        let or = dr * f.wr[k] + di * f.wi[k]
+        let oi = di * f.wr[k] - dr * f.wi[k]
+        f.ar[k] = er - oi
+        // The other sign makes the transform run backwards.
+        f.ai[k] = -(ei + or)
+    }
+    f.half()
+    for k in 0..HALF {
+        x[2 * k] = f.br[k]
+        x[2 * k + 1] = -f.bi[k]
+    }
+}

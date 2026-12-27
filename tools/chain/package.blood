@@ -1,0 +1,9 @@
+/// Runs filters over a file of sound, without a window or a microphone. Used to compare the sound and the speed of two
+/// versions.
+Package {
+    name: "chain"
+    version: "1.0.0"
+    entry: "chain.main"
+    ffi: .Some { value: Ffi {} }
+    deps: [Dep { name: "mic", allow_ffi: true }]
+}
