@@ -8,7 +8,6 @@ on:
     paths: [mic/win/**, tools/cable/**, tools/live/**, tools/compare/**, .github/workflows/cable.yml]
 
 jobs:
-  # The real virtual cable, which no other machine of the tests has.
   cable:
     runs-on: windows-latest
     env:

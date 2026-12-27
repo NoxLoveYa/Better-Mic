@@ -129,3 +129,28 @@ test "a ring that ran empty gets longer, up to a limit" {
     for _ in 0..9 { n = longer(n, 48000.0) }
     assert n == 1536.0
 }
+
+test "a ring knows how near it came to running empty" {
+    let r = Ring.new(4800)
+    let ten = Vec.filled<f32>(480, 0.1)
+    r.quiet(576)
+    // In step: the device takes 10 ms, 10 ms come.
+    for _ in 0..5 {
+        r.pop(mut ten[0..])
+        r.push(ten[0..])
+    }
+    assert r.take_least() == 96
+    // Nobody has looked since: nothing is known yet.
+    assert r.take_least() > 4800
+    // The device asks early, twice before anything comes.
+    r.push(ten[0..])
+    r.pop(mut ten[0..])
+    r.pop(mut ten[0..240])
+    assert r.take_least() == 336
+    // Empty: that is told as missing, and what fills up again does not count.
+    r.pop(mut ten[0..])
+    assert r.missed == 144
+    r.push(ten[0..])
+    r.pop(mut ten[0..])
+    assert r.take_least() > 4800
+}

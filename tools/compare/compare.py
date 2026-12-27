@@ -188,7 +188,7 @@ def live(a, b, chain, times):
             missed = re.findall(r"^(\d+) ms .* missed (\d+)", open(f"{WORK}/{name}.log").read(), re.M)
             for (_, was), (ms, now) in zip(missed, missed[1:]):
                 if now != was:
-                    print(f"     the output ran empty {int(now) - int(was)} times before {int(ms) / 1000:.1f} s of the run", flush=True)
+                    print(f"     {(int(now) - int(was)) / 48:.1f} ms were missing before {int(ms) / 1000:.1f} s of the run", flush=True)
 
 
 if __name__ == "__main__":

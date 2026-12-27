@@ -4,7 +4,6 @@ on: [push, pull_request]
 
 jobs:
   check:
-    if: github.ref != 'refs/heads/try-cable'
     runs-on: windows-latest
     env:
       BLOOD_TOOLCHAIN: local

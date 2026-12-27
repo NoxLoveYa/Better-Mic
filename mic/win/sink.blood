@@ -2,13 +2,17 @@
 ///
 /// The thread of the engine puts frames of 48 kHz in. They change to the rate of the device and wait in a ring of about
 /// 12 ms, which a thread of its own empties whenever the device asks. So a slow moment of the filters is not heard at
-/// once. On a PC where it does run empty (the GPU busy with a game, say) it gets longer, 5 ms at a time. The rate moves by up to half a percent to keep the ring at its length, as the
-/// clocks of two devices never agree.
+/// once. On a PC where it nearly runs empty, or does (the GPU busy with a game, say), it gets longer, 5 ms at a time. The
+/// rate moves by up to half a percent to keep the ring at its length, as the clocks of two devices never agree.
 namespace mic.win
 
 const TARGET_MS: f32 = 12.0
 const MORE_MS: f32 = 5.0
 const MOST_MS: f32 = 32.0
+/// With less than this left the ring nearly ran empty.
+const NEAR_MS: f32 = 3.0
+/// Frames of 10 ms a longer ring gets to fill up, by the rate alone, before it is judged again.
+const PATIENCE: u64 = 500
 
 struct Ring {
     data: Vec<f32>
@@ -21,6 +25,8 @@ struct Ring {
     hungry: bool = false
     /// Samples that were not there when the device asked.
     missed: u64 = 0
+    /// The least that was left after the device took its part, since somebody last looked.
+    least: u64 = 0xffff_ffff
     /// Why the output stopped; empty while it plays.
     failure: str = ""
 }
@@ -52,6 +58,7 @@ fn Ring.quiet(mut r: Ring, n: u64) {
     r.at = 0
     r.fill = std.num.min(n, r.data.len())
     r.missed = 0
+    r.least = 0xffff_ffff
     for i in 0..r.fill { r.data[i] = 0.0 }
 }
 
@@ -69,6 +76,14 @@ fn Ring.pop(mut r: Ring, mut x: [f32]) {
     for i in n..x.len { x[i] = 0.0 }
     r.fill -= n
     r.missed += x.len - n
+    if !r.hungry { r.least = std.num.min(r.least, r.fill) }
+}
+
+/// The least that was left since the last call.
+fn Ring.take_least(mut r: Ring) -> u64 {
+    let least = r.least
+    r.least = 0xffff_ffff
+    least
 }
 
 linear struct Sink {
@@ -86,6 +101,8 @@ linear struct Sink {
     seen: u64 = 0
     /// Nothing was put in yet.
     fresh: bool = true
+    /// Frames until the least that is left counts again.
+    wait: u64 = 0
     work: Vec<f32>
 }
 
@@ -145,15 +162,17 @@ fn Sink.push(mut s: Sink, frame: [f32]) {
         let n = s.target.to_u64()
         s.ring.with_mutex { mut r => r.quiet(n) }
     }
-    let (fill, missed) = s.ring.with_mutex { mut r => (r.fill, r.missed) }
-    if missed > s.seen {
-        // After a long gap nothing came from the microphone: a longer ring does not help against that.
-        if missed - s.seen < s.port.rate.to_u64() / 20 {
-            s.target = longer(s.target, s.port.rate.to_f32())
-            let n = s.target.to_u64()
-            s.ring.with_mutex { mut r => r.target = n }
-        }
-        s.seen = missed
+    let (fill, missed, least) = s.ring.with_mutex { mut r => (r.fill, r.missed, r.take_least()) }
+    let rate = s.port.rate.to_f32()
+    // After a long gap nothing came from the microphone: a longer ring does not help against that.
+    let ran_empty = missed > s.seen && missed - s.seen < s.port.rate.to_u64() / 20
+    s.seen = missed
+    if s.wait > 0 { s.wait -= 1 }
+    if ran_empty || (s.wait == 0 && least.to_f32() < rate * NEAR_MS / 1000.0) {
+        s.wait = PATIENCE
+        s.target = longer(s.target, rate)
+        let n = s.target.to_u64()
+        s.ring.with_mutex { mut r => r.target = n }
     }
     s.average += (fill.to_f32() - s.average) * 0.02
     let off = std.f32.clamp((s.average - s.target) / s.target, -1.0, 1.0)
