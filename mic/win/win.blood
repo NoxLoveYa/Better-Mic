@@ -5,6 +5,8 @@ pub shareable extern service Win {
     @target(os: "windows") fn last_error() -> u32 = "GetLastError"
     @target(os: "windows") fn close(handle: u64) -> i32 = "CloseHandle"
     @target(os: "windows") fn event(security: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    @target(os: "windows") fn named_event(security: u64, manual: i32, set: i32, @ptr name: [u16]) -> u64 = "CreateEventW"
+    @target(os: "windows") fn mutex(access: u32, inherit: i32, @ptr name: [u16]) -> u64 = "OpenMutexW"
     @target(os: "windows") fn set_event(handle: u64) -> i32 = "SetEvent"
     @target(os: "windows") fn reset_event(handle: u64) -> i32 = "ResetEvent"
     @target(os: "windows") fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"

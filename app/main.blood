@@ -5,6 +5,19 @@ namespace app
 
 /// The entry in the start of Windows passes it: the window stays away, and the sound starts.
 const AT_LOGIN: str = "--autostarted"
+/// Ends the one that runs: the setup passes it before it writes over the program.
+const QUIT: str = "--quit"
+
+/// An event of Windows that the running one looks at, and `--quit` sets.
+priv fn quit_event(h: Home) -> u64 needs { mic.win.Win } { mic.win.Win.named_event(0, 1, 0, mic.win.wide("Local\\${h.id}.quit")) }
+
+/// Whether a Better Mic from before 1.0 runs. It holds the cable for itself.
+priv fn old_one_runs() -> bool needs { mic.win.Win } {
+    let m = mic.win.Win.mutex(0x100000, 0, mic.win.wide("${mic.save.APP}-sim"))
+    if m == 0 { return false }
+    let _ = mic.win.Win.close(m)
+    true
+}
 
 shareable extern service Own {
     fn icons(mut to: [u8]) -> u64 = "app_icons"
@@ -119,6 +132,7 @@ fn run(h: Home, at_login: bool) -> bool needs { std.sys.Host, std.sys.Threads, u
     }
     defer guard.close()
     guard.listen()?
+    let quit = quit_event(h)
 
     let s = State {}
     s.remembers(h)
@@ -159,6 +173,7 @@ fn run(h: Home, at_login: bool) -> bool needs { std.sys.Host, std.sys.Threads, u
             w.set_visible(false)
         }
         if guard.launched() { show(mut w) }
+        if mic.win.Win.wait(quit, 0) == 0 { cmds.quit() }
         while tray.next() is .Some(event) {
             if event is .Chosen { id } {
                 match id {
@@ -192,6 +207,7 @@ fn run(h: Home, at_login: bool) -> bool needs { std.sys.Host, std.sys.Threads, u
     l.close()
     e.close()
     f.close()
+    let _ = mic.win.Win.close(quit)
     ok
 }
 
@@ -201,7 +217,11 @@ priv fn turn(mut s: State, mut k: buk.Kit<Do>, mut c: Clock, h: Home, e: mic.win
     let (devices, gpu) = w.take()
     if gpu is .Some(g) { s.gpu = g.clone() }
     if devices is .Some(d) { s.finds(mut k, d) }
-    s.hears(mut k, e.read(), now)
+    let news = e.read()
+    if (news.run is .Failed { why }) && std.text.starts_with(why, "Another app") && old_one_runs() {
+        news.run = .Failed { why: "The Better Mic from before still runs. Quit it with its icon beside the clock, then try again." }
+    }
+    s.hears(mut k, news, now)
 
     let (stage, end) = f.take()
     if stage is .Some(stage) { if s.fetching is .Some((what, _)) { s.fetching = .Some((what, stage)) } }
@@ -243,6 +263,12 @@ pub fn main() -> u8 {
             let at_login = false
             for a in std.os.args() { if a == AT_LOGIN { at_login = true } }
             let .Some(h) = home() else { return 1 }
+            for a in std.os.args() { if a == QUIT {
+                let quit = quit_event(h)
+                let _ = mic.win.Win.set_event(quit)
+                let _ = mic.win.Win.close(quit)
+                return 0
+            } }
             let ok = try { run(h, at_login)? } catch {
                 buk.desktop.Error { what, code } => {
                     std.sys.Stdio.eprintln("$what ($code)")
