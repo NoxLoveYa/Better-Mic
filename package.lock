@@ -12,9 +12,9 @@ Lock {
       name: "buk"
       url: "https://github.com/NoxLoveYa/blood-ui-kit.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.1"
-      commit: "e143741a5e15147dcd440b79b02c522146c5832c"
-      hash: "blake3:d7c740fc99602c36b0a6241b75e2acb1ea67ea559f1a0d4da1f18e5b8ec7b3d9"
+      ref: "refs/tags/v0.1.2"
+      commit: "27387908a5373a5b99f812341c8d1c929c57c7a2"
+      hash: "blake3:0e8243547fb91b510105d2ecd3e439c8af9c147b320f00c0833c7fb589b77853"
       path: "kit"
       deps: ["motion", "ui", "ui.tokens"]
       caps: [.Env, .Fs]
@@ -25,8 +25,8 @@ Lock {
       name: "buk.desktop"
       url: "https://github.com/NoxLoveYa/blood-ui-kit.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.1"
-      commit: "e143741a5e15147dcd440b79b02c522146c5832c"
+      ref: "refs/tags/v0.1.2"
+      commit: "27387908a5373a5b99f812341c8d1c929c57c7a2"
       hash: "blake3:59c79efa64fcfe42a7acdbfbfe15a8b253216cd5640ad65f17efe23591a559b8"
       path: "desktop"
       deps: ["ui"]
