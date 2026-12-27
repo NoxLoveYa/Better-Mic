@@ -1,7 +1,8 @@
 /// `live devices` lists what is there. `live run <seconds> <from> <to> [preset.json] [preview]` runs the engine; a device
 /// is a part of its name, or `-` for the one Windows uses; `=name` takes what an output plays.
 /// `live measure <in.f32> <play on> <record from> <out.f32>` plays a file on an output and records what another plays,
-/// while an engine carries the sound from one to the other.
+/// while an engine carries the sound from one to the other. With `mic` at the end it records the microphone `<record from>`
+/// instead, as another app would.
 namespace live
 
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
@@ -16,7 +17,8 @@ fn measure(a: [str]) needs { std.sys.Host, std.sys.Threads, mic.win.Win, mic.win
     let bytes = std.sys.Fs.read(a[1])?
     let x: Vec<f32> = []
     for i in 0..bytes.len() / 4 { x.push(std.f32.from_bits(bytes[i * 4].to_u32() | (bytes[i * 4 + 1].to_u32() << 8) | (bytes[i * 4 + 2].to_u32() << 16) | (bytes[i * 4 + 3].to_u32() << 24))) }
-    let h = mic.win.play_and_record(x, pick(all.outputs, a[2]), false, pick(all.outputs, a[3]), true)?
+    let voice = a.len > 5 && a[5] == "mic"
+    let h = mic.win.play_and_record(x, pick(all.outputs, a[2]), false, pick(if voice { all.inputs } else { all.outputs }, a[3]), !voice)?
     let out = std.bytes.Bytes.with_capacity(h.sound.len() * 4)
     for v in h.sound { out.push_u32_le(v.to_bits()) }
     std.sys.Fs.write(a[4], std.bytes.Bytes.into_vec(move out))?
@@ -42,8 +44,8 @@ fn run(a: [str]) needs { std.sys.Host, std.sys.Threads, mic.win.Win, mic.win.Cal
     }
     if a[0] == "devices" {
         for p in mic.win.doors(mic.light.MAKER, mic.light.PRODUCT) { say("door ${mic.win.look_at(p)}") }
-        for d in all.inputs { say("in   ${d.name}  ${if d.id == all.default_in { "*" } else { "" }}") }
-        for d in all.outputs { say("out  ${d.name}  ${if d.id == all.default_out { "*" } else { "" }}") }
+        for d in all.inputs { say("in   ${d.name}  ${if d.id == all.default_in { "*" } else { "" }}  ${d.id}") }
+        for d in all.outputs { say("out  ${d.name}  ${if d.id == all.default_out { "*" } else { "" }}  ${d.id}") }
         let n = mic.win.nvidia()
         say("nvidia ${n.there}: ${n.detail}")
         return

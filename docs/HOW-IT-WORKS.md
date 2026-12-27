@@ -47,6 +47,20 @@ The noise remover of NVIDIA is NVIDIA's own library. It is loaded from its folde
 The delay is of the whole measurement, with the player and the recorder in it, so only the difference counts. 0.3.0 changes the
 rate with straight lines between samples, which costs it treble; 1.0.0 uses a windowed sinc.
 
+`tools/cable/test.ps1` does it with the real cable, on a build machine of GitHub (Windows Server 2025), where another cable of
+VB-Audio stands in for the microphone. There Better Mic installs VB-Cable by its own button and finds it without a restart, says
+so when Windows refuses it the microphone and goes on once it may, and holds the cable so that nothing else plays into it. What
+came out of "CABLE Output", three times in turn:
+
+| | 0.3.0 | 1.0.0 |
+|---|---|---|
+| Delay of the whole measurement | 133 to 146 ms | 130 to 136 ms |
+| 1 kHz tone above everything else | 63 to 71 dB | 68 to 71 dB, once 26 dB |
+| 5 kHz | 38 to 48 dB, 0.3 dB too quiet | 54 to 57 dB, at the right level |
+| 12 kHz | 39 to 45 dB, once 29 dB; 1.7 to 1.9 dB too quiet | 47 to 50 dB, at the right level |
+
+The two outliers are a gap in the sound, one for each version: that machine shares its processor with others.
+
 Each filter gives the same sound as before: over a recording of speech the difference is at least 105 dB below the signal, and
 seven of the eleven give the same to the last bit. `mic/dsp/golden_tests.blood` holds samples of the old output and
 checks them with every test run.

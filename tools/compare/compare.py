@@ -3,18 +3,23 @@
     py tools/compare/compare.py build                       builds both, the old one from its commit
     py tools/compare/compare.py filters [speech.wav]        each filter over the same sound
     py tools/compare/compare.py live <A> <B> [chain] [n]    both engines on real devices, n times in turn
+    py tools/compare/compare.py running <A> <B>             the same through the Better Mic that runs now
+    py tools/compare/compare.py cable <A>                   what a virtual cable alone does to the sound
 
 `live` plays test tones on output A; an engine takes what A plays through its filters to output B, and what B plays is
-recorded. A and B are parts of names of two outputs that nothing else uses. `chain` is a preset file.
+recorded. A and B are parts of names of two outputs that nothing else uses. `chain` is a preset file, "-" for none. When A or
+B is an end of a virtual cable ("CABLE Input"), its other end is the microphone of the engine, or is recorded as another app
+hears it.
 Needs Python with numpy, Rust and Blood.
 """
-import json, os, subprocess, sys, time, wave
+import json, os, re, subprocess, sys, time, wave
 import numpy as np
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
 OUT, OLD = f"{ROOT}/out", f"{ROOT}/tools/compare/original"
 COMMIT, SR = "da76d72", 48000
 WORK = f"{OUT}/compare"
+TONES = (1000, 5000, 12000)
 
 
 def build():
@@ -101,33 +106,74 @@ def clean(x, f):
     return 10 * np.log10(tone / p.sum()), np.sqrt(np.mean(x**2) * 2)
 
 
+def other_end(name):
+    """The microphone at the other end of a virtual cable, or None."""
+    return re.sub("(?i)cable input", "Cable Output", name) if "cable input" in name.lower() else None
+
+
+def measure(a, b, sound, to):
+    ends = [other_end(b), to, "mic"] if other_end(b) else [b, to]
+    subprocess.run([f"{OUT}/live.exe", "measure", sound, a, *ends], check=True)
+
+
+def tones_file():
+    t = np.arange(3 * SR) / SR
+    noise = np.fft.irfft(np.fft.rfft(np.random.default_rng(1).standard_normal(SR)) * (np.fft.rfftfreq(SR, 1 / SR) < 20000))
+    parts = [np.zeros(SR // 2), fade(noise / np.std(noise) * 0.08), np.zeros(SR // 4)]
+    for f in TONES:
+        parts += [fade(0.25 * np.sin(2 * np.pi * f * t)), np.zeros(SR // 4)]
+    x = np.concatenate(parts + [np.zeros(SR // 2)]).astype("<f4")
+    x.tofile(f"{WORK}/tones.f32")
+    return x
+
+
+def verdict(name, x):
+    y = np.fromfile(f"{WORK}/{name}.f32", "<f4").astype(float)
+    if np.abs(y).max() < 0.02:
+        print(f"{name}  nothing came out", flush=True)
+        return False
+    late = int(np.argmax(np.abs(y) > 0.02)) - int(np.argmax(np.abs(x) > 0.02))
+    out, good = [f"{name}  delay {late / SR * 1000:6.1f} ms"], True
+    for i, f in enumerate(TONES):
+        at = int((1.75 + i * 3.25 + 0.25) * SR) + late
+        s, level = clean(y[at : at + int(2.5 * SR)], f)
+        level = 20 * np.log10(level / 0.25)
+        if s <= 40:
+            found = np.abs(np.fft.rfft(y[at : at + int(2.5 * SR)] * np.hanning(len(y[at : at + int(2.5 * SR)]))))
+            out.append(f"most at {np.argmax(found) / 2.5:.0f} Hz")
+        good &= s > 40 and abs(level) < 1
+        out.append(f"{f} Hz: clean {s:5.1f} dB, level {level:+5.2f} dB")
+    print(" | ".join(out), flush=True)
+    return good
+
+
+def running(a, b):
+    """The same sound through a Better Mic that already runs, from A to B without filters."""
+    x = tones_file()
+    measure(a, b, f"{WORK}/tones.f32", f"{WORK}/app.f32")
+    return verdict("app", x)
+
+
+def cable(a):
+    x = tones_file()
+    measure(a, a, f"{WORK}/tones.f32", f"{WORK}/bare.f32")
+    return verdict("bare", x)
+
+
 def live(a, b, chain, times):
     if chain is None:
         chain = f"{WORK}/chain.json"
         open(chain, "w").write("[]")
     settle = 1.5 if json.load(open(chain)) == [] else 4
-    t = np.arange(3 * SR) / SR
-    noise = np.fft.irfft(np.fft.rfft(np.random.default_rng(1).standard_normal(SR)) * (np.fft.rfftfreq(SR, 1 / SR) < 20000))
-    parts, tones = [np.zeros(SR // 2), fade(noise / np.std(noise) * 0.08), np.zeros(SR // 4)], (1000, 5000, 12000)
-    for f in tones:
-        parts += [fade(0.25 * np.sin(2 * np.pi * f * t)), np.zeros(SR // 4)]
-    x = np.concatenate(parts + [np.zeros(SR // 2)]).astype("<f4")
-    x.tofile(f"{WORK}/tones.f32")
+    x, mic = tones_file(), other_end(a)
     for _ in range(times):
-        for name, cmd in (("old", [f"{OUT}/original/target/release/engine.exe", "16", a, b, chain]), ("new", [f"{OUT}/live.exe", "run", "16", "=" + a, b, chain])):
+        for name, cmd in (("old", [f"{OUT}/original/target/release/engine.exe", "16", mic or a, b, chain]), ("new", [f"{OUT}/live.exe", "run", "16", mic or "=" + a, b, chain])):
             log = open(f"{WORK}/{name}.log", "w")
             p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=log)
             time.sleep(settle)
-            subprocess.run([f"{OUT}/live.exe", "measure", f"{WORK}/tones.f32", a, b, f"{WORK}/{name}.f32"], check=True, capture_output=True)
+            measure(a, b, f"{WORK}/tones.f32", f"{WORK}/{name}.f32")
             p.wait()
-            y = np.fromfile(f"{WORK}/{name}.f32", "<f4").astype(float)
-            late = int(np.argmax(np.abs(y) > 0.02)) - int(np.argmax(np.abs(x) > 0.02))
-            out = [f"{name}  delay {late / SR * 1000:6.1f} ms"]
-            for i, f in enumerate(tones):
-                at = int((1.75 + i * 3.25 + 0.25) * SR) + late
-                s, level = clean(y[at : at + int(2.5 * SR)], f)
-                out.append(f"{f} Hz: clean {s:5.1f} dB, level {20 * np.log10(level / 0.25):+5.2f} dB")
-            print(" | ".join(out), flush=True)
+            verdict(name, x)
 
 
 if __name__ == "__main__":
@@ -138,6 +184,10 @@ if __name__ == "__main__":
     elif a[:1] == ["filters"]:
         filters(a[1] if len(a) > 1 else None)
     elif a[:1] == ["live"] and len(a) >= 3:
-        live(a[1], a[2], a[3] if len(a) > 3 else None, int(a[4]) if len(a) > 4 else 2)
+        live(a[1], a[2], a[3] if len(a) > 3 and a[3] != "-" else None, int(a[4]) if len(a) > 4 else 2)
+    elif a[:1] == ["running"] and len(a) == 3:
+        sys.exit(0 if running(a[1], a[2]) else 1)
+    elif a[:1] == ["cable"] and len(a) == 2:
+        sys.exit(0 if cable(a[1]) else 1)
     else:
         sys.exit(__doc__)
