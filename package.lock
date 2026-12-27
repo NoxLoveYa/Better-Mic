@@ -12,9 +12,9 @@ Lock {
       name: "buk"
       url: "https://github.com/NoxLoveYa/blood-ui-kit.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.2"
-      commit: "27387908a5373a5b99f812341c8d1c929c57c7a2"
-      hash: "blake3:0e8243547fb91b510105d2ecd3e439c8af9c147b320f00c0833c7fb589b77853"
+      ref: "refs/tags/v0.1.3"
+      commit: "94afc1e1cd3e3c569184698e8f27f840ff83b619"
+      hash: "blake3:d15f23dcccf7eb42925761e0d52ff7432fbb5b1418e08a1e8ec75ffc9e5f3cc9"
       path: "kit"
       deps: ["motion", "ui", "ui.tokens"]
       caps: [.Env, .Fs]
@@ -25,9 +25,9 @@ Lock {
       name: "buk.desktop"
       url: "https://github.com/NoxLoveYa/blood-ui-kit.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.2"
-      commit: "27387908a5373a5b99f812341c8d1c929c57c7a2"
-      hash: "blake3:59c79efa64fcfe42a7acdbfbfe15a8b253216cd5640ad65f17efe23591a559b8"
+      ref: "refs/tags/v0.1.3"
+      commit: "94afc1e1cd3e3c569184698e8f27f840ff83b619"
+      hash: "blake3:c825f9a1c736cd1d9a704c79b424c679e205b0f7bb46c1a1232b76d0c168f4a2"
       path: "desktop"
       deps: ["ui"]
       caps: [.Scheduler]
