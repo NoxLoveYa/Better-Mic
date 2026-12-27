@@ -1,0 +1,160 @@
+/// The promises the Rust version made about its effects, and its pictures.
+namespace mic.light
+
+priv const A: Rgb = Rgb { r: 200, g: 100, b: 0 }
+priv const B: Rgb = Rgb { r: 0, g: 50, b: 250 }
+
+priv fn look_of(effect: Effect) -> Look { Look { effect, top: A, bottom: B } }
+
+/// The picture after so many seconds in steps of 50 ms.
+priv fn after(look: Look, seconds: f64, voice: f32) -> Vec<u8> {
+    let p = Painter.new(7)
+    let out = Vec.filled<u8>(PICTURE, 0)
+    for i in 0..(seconds * 20.0).to_u64() + 1 { p.draw(look, i.to_f64() * 0.05, voice, false, mut out) }
+    out
+}
+
+priv fn at(x: [u8], column: u64, row: u64) -> Rgb {
+    let i = led(column, row) * 3
+    Rgb { r: x[i], g: x[i + 1], b: x[i + 2] }
+}
+
+priv fn sum(x: [u8]) -> u64 {
+    let s: u64 = 0
+    for v in x { s += v.to_u64() }
+    s
+}
+
+test "each effect looks as it did in the Rust version" {
+    for (name, hex) in pictures() {
+        let look = look_of(Effect.from_key(name))
+        assert look.effect.key() == name
+        look.brightness = 70
+        look.speed = 65
+        look.voice = true
+        let p = Painter.new(42)
+        let out = Vec.filled<u8>(PICTURE, 0)
+        for i in 0..60u64 { p.draw(look, i.to_f64() * 0.05, std.f32.min(i.to_f32() * 0.017, 1.0), false, mut out) }
+        let want = std.enc.hex_decode_vec(hex) catch { _ => [] }
+        let far: u64 = 0
+        for i in 0..PICTURE { far = std.num.max(far, if out[i] > want[i] { (out[i] - want[i]).to_u64() } else { (want[i] - out[i]).to_u64() }) }
+        // One step of 255 is what two ways to round may differ by.
+        if far > 1 { assert name == "" }
+    }
+}
+
+test "the wiring goes up and down in turns" {
+    assert place(45) == (5, 0)
+    assert place(53) == (5, 8)
+    assert place(54) == (6, 8)
+    assert place(0) == (0, 8)
+    for i in 0..LEDS {
+        let (c, r) = place(i)
+        assert led(c, r) == i
+    }
+}
+
+test "top and bottom meet in the middle row" {
+    let x = after(look_of(.Solid), 0.0, 0.0)
+    for c in 0..COLUMNS {
+        assert at(x, c, 3) == A
+        assert at(x, c, 4) == Rgb { r: 100, g: 75, b: 125 }
+        assert at(x, c, 5) == B
+    }
+}
+
+test "dim is dim but keeps its colour, and only 0 is dark" {
+    assert strength(0) == 0.0 && strength(100) == 1.0 && strength(50) > 0.2 && strength(50) < 0.25
+    let l = look_of(.Solid)
+    l.brightness = 1
+    let c = at(after(l, 0.0, 0.0), 0, 0)
+    assert c.r >= 1 && c.g >= 1 && c.b == 0
+    for e in EFFECTS {
+        let dark = look_of(e)
+        dark.brightness = 0
+        dark.voice = true
+        assert sum(after(dark, 2.0, 0.6)) == 0
+    }
+}
+
+test "muted is red in every effect but the one that leaves the lights alone" {
+    for e in EFFECTS {
+        let out = Vec.filled<u8>(PICTURE, 9)
+        let l = look_of(e)
+        let p = Painter.new(3)
+        p.draw(l, 1.0, 0.9, true, mut out)
+        let c = at(out, 4, 4)
+        assert c == (if e == .Off { BLACK } else { Rgb { r: 255, g: 0, b: 0 } })
+        l.red_when_muted = false
+        p = Painter.new(3)
+        p.draw(l, 1.0, 0.9, true, mut out)
+        assert at(out, 4, 4) != Rgb { r: 255, g: 0, b: 0 }
+    }
+}
+
+test "the voice fills the meter from below" {
+    let l = look_of(.Voice)
+    let half = after(l, 0.0, 0.5)
+    assert at(half, 3, 8) == B && at(half, 3, 5) == B
+    assert at(half, 3, 3).r < 30
+    assert at(half, 3, 4).b > 20 && at(half, 3, 4).b < 125
+    assert at(after(l, 0.0, 1.0), 3, 0) == A
+    assert after(l, 0.0, 7.0) == after(l, 0.0, 1.0)
+}
+
+test "every moving effect moves, and follows the voice when asked" {
+    for e in EFFECTS {
+        if !e.moves() { continue }
+        let l = look_of(e)
+        assert after(l, 2.0, 0.0) != after(l, 5.0, 0.0)
+        assert after(l, 4.0, 1.0) == after(l, 4.0, 0.0)
+        l.voice = true
+        assert after(l, 4.0, 1.0) != after(l, 4.0, 0.0)
+        assert sum(after(l, 4.0, 0.0)) > 0
+    }
+}
+
+test "a pause does not make an effect jump" {
+    let l = look_of(.Plasma)
+    let a = Vec.filled<u8>(PICTURE, 0)
+    let b = Vec.filled<u8>(PICTURE, 0)
+    let p = Painter.new(1)
+    p.draw(l, 0.0, 0.0, false, mut a)
+    p.draw(l, 3600.0, 0.0, false, mut a)
+    let q = Painter.new(1)
+    q.draw(l, 0.0, 0.0, false, mut b)
+    q.draw(l, 0.5, 0.0, false, mut b)
+    assert a == b
+}
+
+test "a painted light keeps its colour and its place" {
+    let l = look_of(.Paint)
+    for i in 0..LEDS { l.paint[i] = Rgb { r: (i + 1).to_u8(), g: (200 - i).to_u8(), b: (i * 2).to_u8() } }
+    let x = after(l, 0.0, 0.0)
+    for i in 0..LEDS {
+        let (c, r) = place(i)
+        assert at(x, c, r) == l.paint[i]
+    }
+}
+
+test "the meter goes from -45 to -8 dB, fast up and slow down" {
+    assert fullness(0.0) == 0.0 && fullness(1.0) == 1.0
+    assert std.f32.abs(fullness(0.04732) - 0.5) < 0.01
+    assert settle(0.0, 1.0, 0.033) > 0.5 && settle(1.0, 0.0, 0.033) > 0.8
+}
+
+test "saved lights come back, and what is broken is mended" {
+    let l = look_of(.Comet)
+    l.linked = false
+    l.brightness = 42
+    l.paint[7] = A
+    l.painted = true
+    assert Look.read(l.json()) == l
+    let text = "{\"effect\":\"sparkle\",\"upper\":\"#+f0000\",\"lower\":\"#00ff00\",\"link\":false,\"brightness\":150,\"speed\":-4,\"paint\":[\"#ff0000\",5,null,\"zzz\",\"#00FF00\"]}"
+    let v: std.json.Value = std.json.Value.parse(text) catch { _ => .Null }
+    let m = Look.read(v)
+    assert m.effect == .Off && m.top == TEAL && m.bottom == Rgb { r: 0, g: 255, b: 0 }
+    assert m.brightness == 100 && m.speed == 0 && m.painted
+    assert m.paint[0] == Rgb { r: 255, g: 0, b: 0 } && m.paint[1] == BLACK && m.paint[4] == Rgb { r: 0, g: 255, b: 0 }
+    assert Look.read(.Null) == Look {}
+}

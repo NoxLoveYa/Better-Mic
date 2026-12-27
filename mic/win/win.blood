@@ -41,10 +41,19 @@ pub shareable extern service Win {
     @target(os: "windows") fn end_process(process: u64, code: u32) -> i32 = "TerminateProcess"
 
     @target(os: "windows") fn open_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
-    @target(os: "windows") fn read_file(file: u64, @ptr mut to: [u8], size: u32, done: u64, @ptr over: Option<[u64]>) -> i32 = "ReadFile"
-    @target(os: "windows") fn write_file(file: u64, @ptr from: [u8], size: u32, done: u64, @ptr over: Option<[u64]>) -> i32 = "WriteFile"
-    @target(os: "windows") fn over_done(file: u64, @ptr over: [u64], mut done: u32, wait: i32) -> i32 = "GetOverlappedResult"
+    /// What goes on by itself keeps its memory: `to`, `from` and `over` are addresses of `alloc`.
+    @target(os: "windows") fn read_file(file: u64, to: u64, size: u32, done: u64, over: u64) -> i32 = "ReadFile"
+    @target(os: "windows") fn write_file(file: u64, from: u64, size: u32, done: u64, over: u64) -> i32 = "WriteFile"
+    @target(os: "windows") fn over_done(file: u64, over: u64, mut done: u32, wait: i32) -> i32 = "GetOverlappedResult"
     @target(os: "windows") fn cancel(file: u64, over: u64) -> i32 = "CancelIoEx"
+
+    @target(os: "windows") fn list_size(mut units: u32, @ptr class: [u8], device: u64, flags: u32) -> u32 = "CM_Get_Device_Interface_List_SizeW"
+    @target(os: "windows") fn list(@ptr class: [u8], device: u64, @ptr mut to: [u16], units: u32, flags: u32) -> u32 = "CM_Get_Device_Interface_ListW"
+    @target(os: "windows") fn hid_facts(file: u64, mut facts: u64) -> u8 = "HidD_GetPreparsedData"
+    @target(os: "windows") fn hid_facts_free(facts: u64) -> u8 = "HidD_FreePreparsedData"
+    @target(os: "windows") fn hid_queue(file: u64, reports: u32) -> u8 = "HidD_SetNumInputBuffers"
+    @target(os: "windows") fn hid_caps(facts: u64, @ptr mut caps: [u16]) -> i32 = "HidP_GetCaps"
+    @target(os: "windows") fn hid_values(kind: u32, @ptr mut values: [u8], mut count: u16, facts: u64) -> i32 = "HidP_GetValueCaps"
 }
 
 /// Calls through an address: the methods of COM objects, and the functions of NVIDIA's library.

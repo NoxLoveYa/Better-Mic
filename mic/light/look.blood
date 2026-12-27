@@ -1,0 +1,132 @@
+/// The lights of the HyperX QuadCast 2 S: what they show, how it is saved, and which light sits where.
+namespace mic.light
+
+pub const LEDS: u64 = 108
+/// The lights form 12 columns around the microphone (column 6 is the middle of the front, column 0 the back) of 9 rows.
+pub const COLUMNS: u64 = 12
+pub const ROWS: u64 = 9
+/// Bytes of a picture: red, green and blue of each light.
+pub const PICTURE: u64 = 324
+
+@derive(Copy, Eq, Show)
+pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
+
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    /// Nothing is sent: the microphone shows its own lights.
+    Off
+    Solid
+    /// Each light in a colour of its own (`Look.paint`).
+    Paint
+    Breathing, Rainbow, Wave, Aurora, Fire, Lava, Plasma, Twinkle, Rain, Spiral, Comet
+    /// A meter of the voice.
+    Voice
+}
+
+pub const EFFECTS: [Effect; 15] = [.Solid, .Voice, .Breathing, .Rainbow, .Wave, .Aurora, .Fire, .Lava, .Plasma, .Twinkle, .Rain, .Spiral, .Comet, .Paint, .Off]
+
+/// The name in saved settings.
+pub fn Effect.key(e: Effect) -> str {
+    match e {
+        .Off => "off", .Solid => "solid", .Paint => "paint", .Breathing => "breathing", .Rainbow => "rainbow", .Wave => "wave"
+        .Aurora => "aurora", .Fire => "fire", .Lava => "lava", .Plasma => "plasma", .Twinkle => "twinkle", .Rain => "rain"
+        .Spiral => "spiral", .Comet => "comet", .Voice => "voice"
+    }
+}
+
+/// An effect this version does not know leaves the lights alone.
+pub fn Effect.from_key(key: str) -> Effect {
+    for e in EFFECTS { if e.key() == key { return e } }
+    .Off
+}
+
+/// It moves, and so it can follow the voice.
+pub fn Effect.moves(e: Effect) -> bool { e != .Off && e != .Solid && e != .Paint && e != .Voice }
+
+/// Which settings change anything about it.
+pub fn Effect.has_colours(e: Effect) -> bool { e == .Solid || e == .Breathing || e == .Voice || e == .Lava || e == .Twinkle || e == .Rain || e == .Spiral || e == .Comet }
+
+@derive(Eq, Show)
+pub struct Look {
+    pub effect: Effect = .Off
+    pub top: Rgb = TEAL
+    pub bottom: Rgb = TEAL
+    /// Top and bottom are one colour.
+    pub linked: bool = true
+    /// 0 to 100, both.
+    pub brightness: u64 = 100
+    pub speed: u64 = 50
+    /// Red while the microphone is muted.
+    pub red_when_muted: bool = true
+    /// The effect follows the voice.
+    pub voice: bool = false
+    /// One colour for each light, by its number.
+    pub paint: Vec<Rgb> = Vec.filled(LEDS, BLACK)
+    /// The user has painted: the first look at the painting is not to be filled in for them any more.
+    pub painted: bool = false
+}
+
+pub const TEAL: Rgb = Rgb { r: 0x2E, g: 0xE6, b: 0xD6 }
+pub const BLACK: Rgb = Rgb { r: 0, g: 0, b: 0 }
+
+/// The columns are wired like a snake: odd ones run down, even ones up.
+pub fn led(column: u64, row: u64) -> u64 { column * ROWS + (if column % 2 == 1 { row } else { ROWS - 1 - row }) }
+
+/// Column and row of a light.
+pub fn place(led: u64) -> (u64, u64) {
+    let column = led / ROWS
+    let k = led % ROWS
+    (column, if column % 2 == 1 { k } else { ROWS - 1 - k })
+}
+
+/// `#rrggbb`, with or without the `#`.
+pub fn Rgb.parse(s: str) -> Option<Rgb> {
+    let v = std.enc.hex_decode_vec(std.text.strip_prefix(s, "#") catch { _ => s.clone() }) catch { _ => [] }
+    if v.len() == 3 { .Some(Rgb { r: v[0], g: v[1], b: v[2] }) } else { .None }
+}
+
+pub fn Rgb.text(c: Rgb) -> str {
+    let v: [u8; 3] = [c.r, c.g, c.b]
+    "#${std.enc.hex_str(v[0..])}"
+}
+
+priv fn colour(v: std.json.Value, key: str) -> Rgb {
+    if v.get_view(key) is .Some(c) { if c.as_str() is .Some(s) { return Rgb.parse(s) ?? TEAL } }
+    TEAL
+}
+
+priv fn percent(v: std.json.Value, key: str, otherwise: u64) -> u64 {
+    if v.get_view(key) is .Some(c) { if c.as_f64() is .Some(n) { return std.f64.round(std.f64.clamp(n, 0.0, 100.0)).to_u64() } }
+    otherwise
+}
+
+priv fn truth(v: std.json.Value, key: str, otherwise: bool) -> bool {
+    if v.get_view(key) is .Some(c) { if c.as_bool() is .Some(b) { return b } }
+    otherwise
+}
+
+/// Reads what was saved, by this version or the ones before. What cannot be read gets its usual value; a light without
+/// a proper colour stays black.
+pub fn Look.read(v: std.json.Value) -> Look {
+    let l = Look { top: colour(v, "upper"), bottom: colour(v, "lower"), brightness: percent(v, "brightness", 100), speed: percent(v, "speed", 50), red_when_muted: truth(v, "muteIndicator", true), voice: truth(v, "voice", false) }
+    if v.get_view("effect") is .Some(e) { if e.as_str() is .Some(s) { l.effect = Effect.from_key(s) } }
+    if v.get_view("paint") is .Some(p) {
+        for i in 0..LEDS { if p.at_view(i) is .Some(c) { if c.as_str() is .Some(s) { l.paint[i] = Rgb.parse(s) ?? BLACK } } }
+    }
+    l.linked = truth(v, "link", true)
+    if l.linked { l.bottom = l.top }
+    let any = false
+    for c in l.paint { if c != BLACK { any = true } }
+    l.painted = truth(v, "paintTouched", any)
+    l
+}
+
+pub fn Look.json(l: Look) -> std.json.Value {
+    let paint: Vec<std.json.Value> = []
+    for c in l.paint { paint.push(.Str { value: c.text() }) }
+    mic.dsp.object(["effect", "upper", "lower", "brightness", "speed", "muteIndicator", "voice", "paint", "link", "paintTouched"], [
+        .Str { value: l.effect.key() }, .Str { value: l.top.text() }, .Str { value: l.bottom.text() }
+        std.json.Value.from_f64(l.brightness.to_f64()), std.json.Value.from_f64(l.speed.to_f64())
+        .Bool { value: l.red_when_muted }, .Bool { value: l.voice }, .List { items: paint.items }, .Bool { value: l.linked }, .Bool { value: l.painted }
+    ])
+}

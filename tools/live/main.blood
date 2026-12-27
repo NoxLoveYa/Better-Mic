@@ -25,7 +25,23 @@ fn measure(a: [str]) needs { std.sys.Host, std.sys.Threads, mic.win.Win, mic.win
 
 fn run(a: [str]) needs { std.sys.Host, std.sys.Threads, mic.win.Win, mic.win.Call, mic.dsp.Data } fails { mic.win.Refused } {
     let all = mic.win.devices()?
+    if a[0] == "light" {
+        // `live light <effect> <seconds>`: drives the lights of the microphone.
+        let e = mic.win.Engine.open()
+        let look = mic.light.Look { effect: mic.light.Effect.from_key(a[1]), brightness: 60 }
+        let l = mic.light.Lamp.open(e, look)
+        l.preview(true)
+        for _ in 0..(std.text.parse_u64(a[2]) catch { _ => 3 }) * 2 {
+            std.time.sleep(std.time.millis(500))
+            let (turn, _) = l.picture()
+            say("${l.state()} pictures for the window $turn")
+        }
+        l.close()
+        e.close()
+        return
+    }
     if a[0] == "devices" {
+        for p in mic.win.doors(mic.light.MAKER, mic.light.PRODUCT) { say("door ${mic.win.look_at(p)}") }
         for d in all.inputs { say("in   ${d.name}  ${if d.id == all.default_in { "*" } else { "" }}") }
         for d in all.outputs { say("out  ${d.name}  ${if d.id == all.default_out { "*" } else { "" }}") }
         let n = mic.win.nvidia()

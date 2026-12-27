@@ -1,0 +1,158 @@
+/// Devices that Windows has no driver of its own for, over USB HID: found by maker and product, then written to and read.
+namespace mic.win
+
+/// One door of a device; most have several.
+@derive(Eq, Show)
+pub struct Door { pub path: str, pub page: u16 = 0, pub usage: u16 = 0 }
+
+/// An open door. Closed with `Hid.close`.
+pub linear struct Hid {
+    priv file: u64
+    priv read_event: u64
+    priv write_event: u64
+    /// What reads and writes use while Windows is at it: two states of 32 bytes, then `ROOM` bytes to read into and as
+    /// many to write from.
+    priv mem: u64
+    priv in_size: u32
+    priv out_size: u32
+    /// A read is under way.
+    priv pending: bool
+    /// Its reports begin with a number that says which report it is.
+    pub numbered: bool
+}
+
+priv const ROOM: u64 = 1024
+
+/// The doors of the devices of this maker and product, in the order of their number. They are not opened.
+pub fn doors(maker: u16, product: u16) -> Vec<str> needs { Win } {
+    let class = guid(0x4D1E55B2, 0xF16F, 0x11CF, 0x88CB001111000030)
+    let units: u32 = 0
+    if Win.list_size(mut units, class[0..], 0, 0) != 0 || units < 2 { return [] }
+    let to = Vec.filled<u16>(units.to_u64(), 0)
+    if Win.list(class[0..], 0, mut to, units, 0) != 0 { return [] }
+    let want = "vid_${hex4(maker)}&pid_${hex4(product)}"
+    let out: Vec<str> = []
+    let from: u64 = 0
+    // One text after the other, each with a zero, and an empty one at the end.
+    while from < to.len() && to[from] != 0 {
+        let path = narrow(to[from..])
+        if std.text.contains(std.text.lower(path), want) { out.push(path) }
+        while from < to.len() && to[from] != 0 { from += 1 }
+        from += 1
+    }
+    out.sort()
+    out
+}
+
+priv fn hex4(v: u16) -> str {
+    let b: [u8; 2] = [(v >> 8).to_u8(), (v & 255).to_u8()]
+    std.enc.hex_str(b[0..])
+}
+
+priv fn open_door(path: str, access: u32) -> u64 needs { Win } fails { Refused } {
+    // Shared with everyone, so that no other app is locked out.
+    let file = Win.open_file(wide(path), access, 3, 0, 3, 0x4000_0000, 0)
+    if file == 0xFFFF_FFFF_FFFF_FFFF { fail Refused { why: why(Win.last_error().to_i32()) } }
+    file
+}
+
+/// What a door is for. `.None` when Windows does not tell.
+pub fn look_at(path: str) -> Option<Door> needs { Win } {
+    let file = open_door(path, 0) catch { _ => return .None }
+    let caps = Vec.filled<u16>(32, 0)
+    let facts: u64 = 0
+    let good = false
+    if Win.hid_facts(file, mut facts) != 0 {
+        good = Win.hid_caps(facts, mut caps) == 0x0011_0000
+        let _ = Win.hid_facts_free(facts)
+    }
+    let _ = Win.close(file)
+    if good { .Some(Door { path: path.clone(), page: caps[1], usage: caps[0] }) } else { .None }
+}
+
+pub fn Hid.open(path: str) -> Hid needs { Win } fails { Refused } {
+    let file = open_door(path, 0xC000_0000)?
+    let caps = Vec.filled<u16>(32, 0)
+    let facts: u64 = 0
+    let numbered = false
+    if Win.hid_facts(file, mut facts) != 0 {
+        let _ = Win.hid_caps(facts, mut caps)
+        // 72 bytes for each value of the reports that go out; the third byte is the number of its report.
+        let count = caps[27]
+        if count > 0 {
+            let values = Vec.filled<u8>(count.to_u64() * 72, 0)
+            if Win.hid_values(1, mut values, mut count, facts) == 0x0011_0000 { numbered = values[2] != 0 }
+        }
+        let _ = Win.hid_facts_free(facts)
+    }
+    let _ = Win.hid_queue(file, 64)
+    Hid {
+        file, numbered, pending: false
+        read_event: Win.event(0, 1, 0, 0), write_event: Win.event(0, 1, 0, 0)
+        mem: Win.alloc(0x40, 64 + 2 * ROOM)
+        in_size: std.num.min(std.num.max(caps[2], 1).to_u64(), ROOM).to_u32()
+        out_size: std.num.min(caps[3].to_u64(), ROOM).to_u32()
+    }
+}
+
+/// A fresh state of 32 bytes for a read or a write that goes on by itself, ending with its event.
+priv fn arm(at: u64, event: u64) needs { Win } {
+    let _ = Win.reset_event(event)
+    let state = Vec.filled<u8>(32, 0)
+    for i in 0..8u64 { state[24 + i] = ((event >> (8 * i.to_u32())) & 255).to_u8() }
+    Win.write_u8(at, state, 32)
+}
+
+/// Sends one report; `data` begins with its number, 0 for a device that has none.
+pub fn Hid.write(mut h: Hid, data: [u8]) needs { Win } fails { Refused } {
+    let size = std.num.min(std.num.max(data.len, h.out_size.to_u64()), ROOM)
+    let whole = Vec.filled<u8>(size, 0)
+    for i in 0..std.num.min(data.len, size) { whole[i] = data[i] }
+    let from = h.mem + 64 + ROOM
+    let over = h.mem + 32
+    Win.write_u8(from, whole, size)
+    arm(over, h.write_event)
+    if Win.write_file(h.file, from, size.to_u32(), 0, over) == 0 {
+        let code = Win.last_error()
+        // 997: under way.
+        if code != 997 { fail Refused { why: why(code.to_i32()) } }
+        if Win.wait(h.write_event, 1000) != 0 { let _ = Win.cancel(h.file, over) }
+    }
+    let done: u32 = 0
+    if Win.over_done(h.file, over, mut done, 1) == 0 { fail Refused { why: why(Win.last_error().to_i32()) } }
+}
+
+/// The next report, without the 0 in front of one that has no number. Empty when none came in time.
+pub fn Hid.read(mut h: Hid, ms: u32) -> Vec<u8> needs { Win } fails { Refused } {
+    let to = h.mem + 64
+    if !h.pending {
+        arm(h.mem, h.read_event)
+        if Win.read_file(h.file, to, h.in_size, 0, h.mem) == 0 {
+            let code = Win.last_error()
+            if code != 997 { fail Refused { why: why(code.to_i32()) } }
+        }
+        h.pending = true
+    }
+    if Win.wait(h.read_event, ms) != 0 { return [] }
+    h.pending = false
+    let done: u32 = 0
+    if Win.over_done(h.file, h.mem, mut done, 1) == 0 { fail Refused { why: why(Win.last_error().to_i32()) } }
+    let n = std.num.min(done.to_u64(), ROOM)
+    if n == 0 { return [] }
+    let all = Vec.filled<u8>(n, 0)
+    Win.read_u8(mut all, to, n)
+    if all[0] == 0 { all[1..].to_vec() } else { all }
+}
+
+pub fn Hid.close(move h: Hid) needs { Win } {
+    let Hid { file, read_event, write_event, mem, pending, .. } = move h
+    if pending {
+        let _ = Win.cancel(file, mem)
+        let done: u32 = 0
+        let _ = Win.over_done(file, mem, mut done, 1)
+    }
+    let _ = Win.close(file)
+    let _ = Win.close(read_event)
+    let _ = Win.close(write_event)
+    let _ = Win.free(mem)
+}

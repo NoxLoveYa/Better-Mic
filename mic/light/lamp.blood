@@ -1,0 +1,342 @@
+/// Keeps the lights of a QuadCast 2 S going, from a thread of its own.
+namespace mic.light
+
+@derive(Eq, Show)
+pub struct State {
+    /// The microphone is plugged in.
+    pub there: bool = false
+    /// It takes our pictures.
+    pub ours: bool = false
+    pub trouble: str = ""
+}
+
+pub const OTHER_APP: str = "Another app, such as NGENUITY, controls the lights"
+
+priv struct Desk {
+    look: Look = Look {}
+    /// Counts the changes that are worth ending a wait for.
+    news: u64 = 0
+    preview: bool = false
+    quit: bool = false
+    /// The door is open and takes pictures.
+    linked: bool = false
+    woken: u64 = 0
+    state: State = State {}
+    picture: Vec<u8> = Vec.filled(PICTURE, 0)
+    /// Counts the pictures for the window.
+    turn: u64 = 0
+}
+
+/// Closed with `Lamp.close`; the microphone then shows its own lights again.
+pub linear struct Lamp {
+    priv desk: std.sync.Shared<std.sync.Mutex<Desk>>
+    priv wake: u64
+    priv thread: Option<std.sys.Thread<()>>
+}
+
+priv linear struct Job {
+    desk: std.sync.Shared<std.sync.Mutex<Desk>>
+    mute: std.sync.Shared<std.sync.Atomic<bool>>
+    tune: std.sync.Shared<std.sync.Atomic<bool>>
+    voice: std.sync.Shared<std.sync.Atomic<u32>>
+    wake: u64
+}
+
+fn Job.release(move j: Job) {
+    let Job { desk, mute, tune, voice, .. } = move j
+    std.sync.Shared.release_mutex(move desk)
+    std.sync.Shared.release_atomic(move mute)
+    std.sync.Shared.release_atomic(move tune)
+    std.sync.Shared.release_atomic(move voice)
+}
+
+/// Starts the thread. It listens to the engine for the voice and for mute.
+pub fn Lamp.open(e: mic.win.Engine, look: Look) -> Lamp needs { mic.win.Win, std.sys.Threads } {
+    let desk = std.sync.Shared.new_mutex<Desk>(Desk { look: look.clone() })
+    let wake = mic.win.Win.event(0, 0, 0, 0)
+    let job = Job { desk: desk.share(), mute: e.mute_share(), tune: e.tune_share(), voice: e.voice_share(), wake }
+    let thread: Option<std.sys.Thread<()>> = match std.sys.Thread.spawn(move job, std.sys.Thread.Options { name: .Some("mic-lights") }, { move j => shine(move j) }) {
+        .Ok(t) => .Some(move t)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            Job.release(move arg)
+            .None
+        }
+    }
+    Lamp { desk: move desk, wake, thread: move thread }
+}
+
+pub fn Lamp.show(l: Lamp, look: Look) needs { mic.win.Win } {
+    let now = std.perf.now_ns()
+    let copy = look.clone()
+    l.desk.with_mutex { mut d => {
+        let same = Look { paint: copy.paint.clone(), painted: copy.painted, ..d.look.clone() }
+        // While the microphone does not listen, a slider that moves or a stroke of the brush does not make it try again
+        // each time; another effect does.
+        let worth = d.linked || d.look.effect != copy.effect || (same != copy && now - d.woken > 1000000000)
+        if worth {
+            d.news += 1
+            d.woken = now
+        }
+        d.look = copy
+    } }
+    let _ = mic.win.Win.set_event(l.wake)
+}
+
+/// While on, `Lamp.picture` changes about ten times in a second, also when there is no microphone to show it.
+pub fn Lamp.preview(l: Lamp, on: bool) needs { mic.win.Win } {
+    l.desk.with_mutex { mut d => d.preview = on }
+    let _ = mic.win.Win.set_event(l.wake)
+}
+
+pub fn Lamp.state(l: Lamp) -> State { l.desk.with_mutex { mut d => d.state.clone() } }
+
+/// The last picture for the window, and its number.
+pub fn Lamp.picture(l: Lamp) -> (u64, Vec<u8>) { l.desk.with_mutex { mut d => (d.turn, d.picture.clone()) } }
+
+pub fn Lamp.close(move l: Lamp) needs { mic.win.Win } {
+    let Lamp { desk, wake, thread } = move l
+    desk.with_mutex { mut d => d.quit = true }
+    let _ = mic.win.Win.set_event(wake)
+    if move thread is .Some(t) { std.sys.Thread.join(move t) }
+    std.sync.Shared.release_mutex(move desk)
+    let _ = mic.win.Win.close(wake)
+}
+
+/// What makes the next picture. There is one, for the microphone and for the window.
+priv struct Stage {
+    painter: Painter
+    voice: f32 = 0.0
+    start: u64
+    last: u64
+    told: u64 = 0
+    picture: Vec<u8> = Vec.filled(PICTURE, 0)
+}
+
+priv fn Stage.step(mut s: Stage, j: Job, look: Look) {
+    let now = std.perf.now_ns()
+    let peak = std.f32.from_bits(j.voice.with { a => a.swap(0, .Relaxed) })
+    s.voice = settle(s.voice, fullness(peak), std.f32.min((now - s.last).to_f32() / 1000000000.0, 0.5))
+    s.last = now
+    // While tuning the cable is silent anyway, and the user speaks: no red then.
+    let muted = j.mute.with { a => a.load(.Relaxed) } && !j.tune.with { a => a.load(.Relaxed) }
+    s.painter.draw(look, (now - s.start).to_f64() / 1000000000.0, s.voice, muted, mut s.picture)
+}
+
+priv const GAP: u64 = 90000000
+
+/// Gives the window the picture, when it wants one and the last is old enough.
+priv fn Stage.tell(mut s: Stage, j: Job) {
+    let now = std.perf.now_ns()
+    if now - s.told < GAP { return }
+    let copy = s.picture.clone()
+    let told = j.desk.with_mutex { mut d => {
+        if d.preview {
+            d.picture = copy
+            d.turn += 1
+        }
+        d.preview
+    } }
+    if told { s.told = now }
+}
+
+/// Waits so many milliseconds, or until something worth it changes. The window gets its pictures meanwhile.
+priv fn nap(mut s: Stage, j: Job, seen: u64, ms: u64) needs { mic.win.Win } {
+    let end = std.perf.now_ns() + ms * 1000000
+    while true {
+        let (go, preview, look) = j.desk.with_mutex { mut d => (!d.quit && d.news == seen, d.preview, d.look.clone()) }
+        let now = std.perf.now_ns()
+        if !go || now >= end { return }
+        let left = end - now
+        // Off sends nothing: what the microphone shows then is not known here.
+        if preview && look.effect != .Off {
+            if now - s.told >= GAP {
+                s.step(j, look)
+                s.tell(j)
+                left = std.num.min(left, GAP)
+            } else { left = std.num.min(left, GAP - (now - s.told)) }
+        }
+        let _ = mic.win.Win.wait(j.wake, (left / 1000000 + 1).to_u32())
+    }
+}
+
+priv fn report(j: Job, state: State) { j.desk.with_mutex { mut d => d.state = state.clone() } }
+priv fn link(j: Job, on: bool) { j.desk.with_mutex { mut d => d.linked = on } }
+
+/// One door and what is said through it.
+priv fn say(mut h: mic.win.Hid, ask: Ask) -> Result<Vec<u8>, str> needs { mic.win.Win } {
+    try {
+        match ask {
+            .Write { data } => {
+                h.write(data)?
+                .Ok([])
+            }
+            .Read { ms } => .Ok(h.read(ms)?)
+        }
+    } catch { mic.win.Refused { why } => .Err(why) }
+}
+
+/// Tries the doors until one takes the picture. With `listen`, each is only listened to for a while first: when another
+/// app is heard, nothing is written and our colours do not flash in between its own.
+priv linear enum Try { Open { hid: mic.win.Hid, path: str }, Other, Failed { why: str } }
+
+priv fn connect(picture: [u8], worked: str, listen: bool) -> Try needs { mic.win.Win } {
+    let order: Vec<(u64, str)> = []
+    for path in mic.win.doors(MAKER, PRODUCT) {
+        if mic.win.look_at(path) is .Some(d) { if rank(d.page, d.usage, d.path == worked) is .Some(r) { order.push((r, path.clone())) } }
+    }
+    let failure = "The microphone has no door for its lights."
+    for r in 0..4u64 { for (rank, path) in order {
+        if rank != r { continue }
+        let h = mic.win.Hid.open(path) catch { mic.win.Refused { why } => {
+            failure = why
+            continue
+        } }
+        if listen {
+            let strange = false
+            let t = std.perf.now_ns()
+            while std.perf.now_ns() - t < 300000000 {
+                match say(mut h, .Read { ms: 50 }) {
+                    .Ok(x) => { if an_answer(x) { strange = true } }
+                    .Err(_) => break
+                }
+            }
+            if strange {
+                h.close()
+                return .Other
+            }
+        }
+        let numbered = h.numbered
+        match send(picture, numbered, { ask => say(mut h, ask) }) {
+            .Yes { .. } => return .Open { hid: move h, path: path.clone() }
+            .Silent => failure = "It does not answer."
+            .Lost { why } => failure = why
+        }
+        h.close()
+    } }
+    .Failed { why: failure }
+}
+
+priv fn shine(move j: Job) needs { mic.win.Win } {
+    let start = std.perf.now_ns()
+    let s = Stage { painter: Painter.new(start), start, last: start }
+    let hid: Option<mic.win.Hid> = .None
+    let worked = ""
+    let there = false
+    let watch = Watch {}
+    // In a row: tries in vain, and pictures without an answer.
+    let tries: u64 = 0
+    let silent: u64 = 0
+    let listen = false
+    // How long a picture takes to send, in ms.
+    let takes: f32 = 0.0
+    while true {
+        let (quit, seen, look) = j.desk.with_mutex { mut d => (d.quit, d.news, d.look.clone()) }
+        if quit { break }
+        let begin = std.perf.now_ns()
+        if look.effect == .Off {
+            // Hands off, so that it shows its own lights; only look whether it is there.
+            if move std.mem.take(mut hid) is .Some(h) { h.close() }
+            link(j, false)
+            watch = Watch {}
+            tries = 0
+            silent = 0
+            takes = 0.0
+            there = mic.win.doors(MAKER, PRODUCT).len() > 0
+            report(j, State { there })
+            nap(mut s, j, seen, 2000)
+            continue
+        }
+        s.step(j, look)
+        s.tell(j)
+        if move std.mem.take(mut hid) is .Some(h) {
+            let numbered = h.numbered
+            let sent = send(s.picture, numbered, { ask => say(mut h, ask) })
+            let other = false
+            match sent {
+                .Yes { strange } => {
+                    let ms = (std.perf.now_ns() - begin).to_f32() / 1000000.0
+                    takes = if takes == 0.0 { ms } else { takes * 0.9 + ms * 0.1 }
+                    silent = 0
+                    other = watch.add(strange)
+                    if watch.clean >= 10 { tries = 0 }
+                    if !other { report(j, State { there: true, ours: true }) }
+                }
+                .Silent => {
+                    silent += 1
+                    if silent == 1 { report(j, State { there: true }) }
+                    other = silent >= 10
+                }
+                .Lost { .. } => {
+                    // Unplugged, or it started anew. The first time it is opened again at once.
+                    h.close()
+                    link(j, false)
+                    watch = Watch {}
+                    silent = 0
+                    report(j, State { there: true })
+                    nap(mut s, j, seen, if tries == 0 { 500 } else { patience(tries - 1) * 1000 })
+                    tries += 1
+                    continue
+                }
+            }
+            if other {
+                // Let go, and try again later, each time a little later.
+                h.close()
+                link(j, false)
+                listen = true
+                watch = Watch {}
+                silent = 0
+                report(j, State { there: true, trouble: OTHER_APP })
+                nap(mut s, j, seen, patience(tries) * 1000)
+                tries += 1
+                continue
+            }
+            close_hid(std.mem.replace(mut hid, .Some(move h)))
+            // A look that stands still only has to be kept up.
+            let base: u64 = if look.effect == .Solid || look.effect == .Paint { 10 } else { 30 }
+            let gap = 1000 / rate(base, takes)
+            let spent = (std.perf.now_ns() - begin) / 1000000
+            if gap > spent { nap(mut s, j, seen, gap - spent) }
+            continue
+        }
+
+        let now_there = mic.win.doors(MAKER, PRODUCT).len() > 0
+        if !now_there {
+            there = false
+            report(j, State {})
+            nap(mut s, j, seen, 2000)
+            continue
+        }
+        if !there {
+            // Just plugged in: Windows is still busy with it.
+            there = true
+            nap(mut s, j, seen, 300)
+        }
+        match move connect(s.picture, worked, listen) {
+            .Open { hid: h, path } => {
+                close_hid(std.mem.replace(mut hid, .Some(move h)))
+                worked = path
+                link(j, true)
+                listen = false
+                silent = 0
+                takes = 0.0
+                watch = Watch {}
+                report(j, State { there: true })
+            }
+            .Other => {
+                report(j, State { there: true, trouble: OTHER_APP })
+                nap(mut s, j, seen, patience(tries) * 1000)
+                tries += 1
+            }
+            .Failed { why } => {
+                report(j, State { there: true, trouble: "The lights cannot be controlled. Another app may use the microphone. ($why)" })
+                nap(mut s, j, seen, patience(tries) * 1000)
+                tries += 1
+            }
+        }
+    }
+    if move hid is .Some(h) { h.close() }
+    Job.release(move j)
+}
+
+priv fn close_hid(move h: Option<mic.win.Hid>) needs { mic.win.Win } { if move h is .Some(x) { x.close() } }

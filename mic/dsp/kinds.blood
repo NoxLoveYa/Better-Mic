@@ -110,7 +110,7 @@ pub fn read_chain(v: std.json.Value, name: str, ids: bool) -> Vec<Filter> {
     out
 }
 
-priv fn object(move keys: Vec<str>, move values: Vec<std.json.Value>) -> std.json.Value {
+pub fn object(move keys: Vec<str>, move values: Vec<std.json.Value>) -> std.json.Value {
     .Object { keys: keys.items, values: values.items }
 }
 

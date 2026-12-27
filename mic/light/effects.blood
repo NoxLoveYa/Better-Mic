@@ -1,0 +1,395 @@
+/// Draws the effects. A picture depends on the look, the time, the voice and mute, and on the little that some effects
+/// remember (flames, stars, drops), so each can be tested without a microphone.
+///
+/// Motion goes on by the time between two pictures, never by their number: a picture takes about 45 ms to reach the
+/// microphone, and that varies. So effects are slow to medium and fade instead of flashing.
+namespace mic.light
+
+priv const CIRCLE: f64 = 6.283185307179586
+/// Rows of the meter that are not lit still glow with this share of their colour.
+priv const GLOW: f32 = 0.12
+/// Breathing never goes dark: this high the end of a breath does not step through the last few levels.
+priv const LEAST_BREATH: f32 = 0.08
+/// An effect that follows the voice has this share of its light in silence.
+priv const LEAST_VOICE: f32 = 0.6
+/// After a pause no effect jumps ahead by more seconds than this.
+priv const LONGEST_STEP: f64 = 0.5
+priv const DROPS: u64 = 24
+
+/// A colour from 0 to 255 with fractions, so that a fade does not step.
+@derive(Copy)
+priv struct Tint { r: f32, g: f32, b: f32 }
+
+priv const WHITE: Tint = Tint { r: 255.0, g: 255.0, b: 255.0 }
+
+priv fn Tint.of(c: Rgb) -> Tint { Tint { r: c.r.to_f32(), g: c.g.to_f32(), b: c.b.to_f32() } }
+priv fn Tint.to(a: Tint, b: Tint, t: f32) -> Tint { Tint { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t } }
+priv fn Tint.times(a: Tint, k: f32) -> Tint { Tint { r: a.r * k, g: a.g * k, b: a.b * k } }
+
+/// Brightness is set as the eye sees it, the lights are linear. The curve starts at about one step of a full colour:
+/// only 0 is dark.
+pub fn strength(brightness: u64) -> f32 {
+    if brightness == 0 { return 0.0 }
+    if brightness >= 100 { return 1.0 }
+    0.004 + 0.996 * std.f32.pow(brightness.to_f32() / 100.0, 2.2)
+}
+
+/// Random numbers that are the same for the same seed.
+priv struct Dice { s: u64 }
+
+priv fn Dice.new(seed: u64) -> Dice {
+    // Zero would stay zero.
+    let d = Dice { s: std.num.max(seed ^ 0x9E37_79B9_7F4A_7C15, 1) }
+    for _ in 0..8u64 { let _ = d.roll() }
+    d
+}
+
+/// 0 to just below 1.
+@overflow(wrap)
+priv fn Dice.roll(mut d: Dice) -> f32 {
+    let x = d.s
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    d.s = x
+    ((x * 0x2545_F491_4F6C_DD1D) >> 40).to_f32() / 16777216.0
+}
+
+@derive(Copy)
+priv struct Drop {
+    on: bool = false
+    column: u64 = 0
+    /// Row of its bright end; above 0 while it comes in.
+    head: f32 = 0.0
+    speed: f32 = 0.0
+    length: f32 = 1.0
+}
+
+pub struct Painter {
+    priv dice: Dice
+    /// What the memory below belongs to.
+    priv effect: Effect = .Off
+    priv last: Option<f64> = .None
+    /// How far the effect has gone, mostly in turns.
+    priv phase: f64 = 0.0
+    /// Fire: heat 0 to 1 by column and row from below, after the last step and the one before.
+    priv heat: Vec<f32> = Vec.filled(LEDS, 0.0)
+    priv before: Vec<f32> = Vec.filled(LEDS, 0.0)
+    priv part: f64 = 0.0
+    /// Twinkle: how far the star of each light is in its life, 0 to 1; below 0 there is none.
+    priv age: Vec<f32> = Vec.filled(LEDS, -1.0)
+    priv life: Vec<f32> = Vec.filled(LEDS, 1.0)
+    priv drops: Vec<Drop> = Vec.filled(DROPS, Drop {})
+}
+
+pub fn Painter.new(seed: u64) -> Painter { Painter { dice: Dice.new(seed) } }
+
+/// Starts an effect from nothing.
+priv fn Painter.enter(mut p: Painter, effect: Effect) {
+    p.effect = effect
+    p.phase = 0.0
+    p.part = 0.0
+    for i in 0..LEDS {
+        p.heat[i] = 0.0
+        p.before[i] = 0.0
+        p.age[i] = -1.0
+    }
+    for i in 0..DROPS { p.drops[i] = Drop {} }
+    // The fire burns, the stars shine and it rains from the first picture on.
+    match effect {
+        .Fire => { for _ in 0..14u64 { p.burn(0.0) } }
+        .Twinkle => { for i in 0..LEDS {
+            if p.dice.roll() < 0.2 {
+                p.age[i] = p.dice.roll()
+                p.life[i] = 1.6 + 1.8 * p.dice.roll()
+            }
+        } }
+        .Rain => { for _ in 0..30u64 { p.rain(0.1, 0.0) } }
+        _ => {}
+    }
+}
+
+/// What the lights show at `t` seconds of any clock that never goes back. `voice` is 0 to 1.
+pub fn Painter.draw(mut p: Painter, look: Look, t: f64, voice: f32, muted: bool, mut out: [u8]) {
+    let step = if p.last is .Some(l) { std.f64.clamp(t - l, 0.0, LONGEST_STEP) } else { 0.0 }
+    p.last = .Some(t)
+    if p.effect != look.effect { p.enter(look.effect) }
+    let whole = strength(look.brightness)
+    if muted && look.red_when_muted && look.effect != .Off {
+        for i in 0..LEDS { put(mut out, i, Tint { r: 255.0, g: 0.0, b: 0.0 }, whole) }
+        return
+    }
+    let follows = look.voice && look.effect.moves()
+    let v: f32 = if follows { std.f32.clamp(voice, 0.0, 1.0) } else { 0.0 }
+    let k = if follows { whole * (LEAST_VOICE + (1.0 - LEAST_VOICE) * v) } else { whole }
+    let go = step * pace(look.effect, std.num.min(look.speed, 100).to_f64() / 100.0)
+    p.phase += go * (1.0 + v.to_f64())
+    match look.effect {
+        .Fire => p.fire(go, v)
+        .Twinkle => p.twinkle(go, v)
+        .Rain => p.rain(go, v)
+        _ => {}
+    }
+
+    let a = Tint.of(look.top)
+    let b = Tint.of(look.bottom)
+    // Stripes of one colour would be none: they get a dark one of it to stand against.
+    let other = if look.top == look.bottom { a.times(0.12) } else { b }
+    let phase = p.phase
+    for column in 0..COLUMNS { for row in 0..ROWS {
+        let i = led(column, row)
+        let x = column.to_f64()
+        let y = row.to_f64()
+        let zone = if row < 4 { a } else if row > 4 { b } else { Tint.of(between(look.top, look.bottom)) }
+        match look.effect {
+            .Off => put(mut out, i, zone, 0.0)
+            .Solid => put(mut out, i, zone, k)
+            .Paint => put(mut out, i, Tint.of(look.paint[i]), k)
+            .Breathing => put(mut out, i, zone, k * (LEAST_BREATH + (1.0 - LEAST_BREATH) * (0.5 - 0.5 * std.f64.cos(phase * CIRCLE)).to_f32()))
+            // A band of colours that goes around; the last column meets the first.
+            .Rainbow => put(mut out, i, rainbow(part_of(phase + x / 12.0)), k)
+            .Wave => put(mut out, i, rainbow(part_of(phase - y / 9.0)), k)
+            .Voice => {
+                // The meter fills from below; the row it ends in is lit in part.
+                let lit = std.f32.clamp(std.f32.clamp(voice, 0.0, 1.0) * 9.0 - (8 - row).to_f32(), 0.0, 1.0)
+                put(mut out, i, zone, k * (GLOW + (1.0 - GLOW) * lit))
+            }
+            .Aurora => put(mut out, i, aurora(x, y, phase, v.to_f64()), k)
+            .Fire => {
+                let h = column * ROWS + ROWS - 1 - row
+                put(mut out, i, flame(p.before[h] + (p.heat[h] - p.before[h]) * p.part.to_f32()), k)
+            }
+            .Lava => put(mut out, i, lava(x, y, phase, a, b, v.to_f64()), k)
+            .Plasma => put(mut out, i, plasma(x, y, phase), k)
+            .Twinkle => put(mut out, i, p.star(i, a, b), k)
+            .Rain => put(mut out, i, p.wet(column, row, a, b), k)
+            .Spiral => put(mut out, i, spiral(x, y, phase, a, other), k)
+            .Comet => put(mut out, i, comet(x, y, phase, a, b, 5.0 + v.to_f64()), k)
+        }
+    } }
+}
+
+/// The two colours in equal parts, where top and bottom meet.
+pub fn between(a: Rgb, b: Rgb) -> Rgb {
+    Rgb { r: ((a.r.to_u64() + b.r.to_u64() + 1) / 2).to_u8(), g: ((a.g.to_u64() + b.g.to_u64() + 1) / 2).to_u8(), b: ((a.b.to_u64() + b.b.to_u64() + 1) / 2).to_u8() }
+}
+
+/// A part of the colour that shows at full light keeps at least one step at any other, so a dim colour stays the same
+/// colour. What fades to nothing does go.
+priv fn level(c: f32, k: f32) -> u8 {
+    let v = std.f32.round(std.f32.clamp(c * k, 0.0, 255.0)).to_u8()
+    if c >= 0.5 && k > 0.0 && v == 0 { 1 } else { v }
+}
+
+priv fn put(mut out: [u8], i: u64, c: Tint, k: f32) {
+    out[i * 3] = level(c.r, k)
+    out[i * 3 + 1] = level(c.g, k)
+    out[i * 3 + 2] = level(c.b, k)
+}
+
+/// How fast an effect goes at a speed of 0 to 1: turns in a second for most, steps in a second for the fire.
+priv fn pace(e: Effect, speed: f64) -> f64 {
+    match e {
+        .Breathing => 0.2 + 0.8 * speed
+        .Rainbow => 0.03 + 0.37 * speed
+        .Wave => 0.05 + 0.45 * speed
+        .Aurora => 0.03 + 0.12 * speed
+        .Fire => 10.0 + 18.0 * speed
+        .Lava => 0.35 + 1.15 * speed
+        .Plasma => 0.04 + 0.16 * speed
+        .Twinkle => 0.5 + speed
+        .Rain => 0.5 + speed
+        .Spiral => 0.08 + 0.32 * speed
+        .Comet => 0.07 + 0.23 * speed
+        _ => 0.0
+    }
+}
+
+/// 0 to 1: where in its turn `x` is.
+priv fn part_of(x: f64) -> f64 { x - std.f64.floor(x) }
+
+priv fn smooth(from: f32, to: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - from) / (to - from), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn full(v: f32) -> f32 { std.f32.round(std.f32.clamp(v, 0.0, 1.0) * 255.0) }
+
+/// The full colour at `h` of the wheel, 0 to 1.
+priv fn rainbow(h: f64) -> Tint {
+    let x = part_of(h).to_f32() * 6.0
+    Tint { r: full(std.f32.abs(x - 3.0) - 1.0), g: full(2.0 - std.f32.abs(x - 2.0)), b: full(2.0 - std.f32.abs(x - 4.0)) }
+}
+
+/// Heat rises, cools, is fed from below and spreads sideways, all around the microphone.
+priv fn Painter.burn(mut p: Painter, v: f32) {
+    for i in 0..LEDS { p.before[i] = p.heat[i] }
+    // A louder voice cools less and feeds more: the flames get higher.
+    let cool = 0.17 - 0.07 * v
+    for column in 0..COLUMNS {
+        let at = column * ROWS
+        for up in 1..ROWS {
+            let h = at + ROWS - up
+            let lifted = p.heat[h] * 0.45 + p.heat[h - 1] * 0.55
+            p.heat[h] = std.f32.max(lifted - cool * p.dice.roll(), 0.0)
+        }
+        p.heat[at] = std.f32.min(0.55 + 0.45 * p.dice.roll() + 0.1 * v, 1.0)
+        // Now and then a spark.
+        if p.dice.roll() < 0.12 + 0.2 * v {
+            let h = at + 1 + (p.dice.roll() * 2.0).to_u64()
+            p.heat[h] = std.f32.min(p.heat[h] + 0.35 + 0.3 * p.dice.roll(), 1.0)
+        }
+    }
+    let risen = p.heat.clone()
+    for column in 0..COLUMNS { for h in 0..ROWS {
+        let left = (column + COLUMNS - 1) % COLUMNS * ROWS + h
+        let right = (column + 1) % COLUMNS * ROWS + h
+        p.heat[column * ROWS + h] = 0.5 * risen[column * ROWS + h] + 0.25 * (risen[left] + risen[right])
+    } }
+}
+
+priv fn Painter.fire(mut p: Painter, go: f64, v: f32) {
+    p.part += go * (1.0 + 0.4 * v.to_f64())
+    let whole = std.f64.floor(p.part)
+    p.part -= whole
+    // After a pause the fire does not make up for all of it.
+    for _ in 0..std.num.min(whole.to_u64(), 6) { p.burn(v) }
+}
+
+/// Black, red, orange, yellow, and a hint of white.
+priv fn flame(heat: f32) -> Tint {
+    let t = std.f32.clamp(heat, 0.0, 1.0)
+    Tint { r: 255.0 * std.f32.min(t * 2.4, 1.0), g: 255.0 * std.f32.clamp((t - 0.3) * 1.8, 0.0, 1.0), b: 255.0 * std.f32.clamp((t - 0.88) * 4.0, 0.0, 0.4) }
+}
+
+priv fn Painter.twinkle(mut p: Painter, go: f64, v: f32) {
+    // How likely a dark light gets a star in this step; a pause does not light many at once.
+    let chance = (1.0 - std.f64.exp(-0.085 * (1.0 + 2.5 * v.to_f64()) * std.f64.min(go, 0.1))).to_f32()
+    for i in 0..LEDS {
+        if p.age[i] >= 0.0 {
+            p.age[i] += go.to_f32() / p.life[i]
+            if p.age[i] >= 1.0 { p.age[i] = -1.0 }
+        } else if p.dice.roll() < chance {
+            p.age[i] = 0.0
+            p.life[i] = 1.6 + 1.8 * p.dice.roll()
+        }
+    }
+}
+
+priv fn Painter.star(p: Painter, i: u64, a: Tint, b: Tint) -> Tint {
+    let ground = b.times(0.15)
+    if p.age[i] < 0.0 { return ground }
+    let s = std.f64.sin(p.age[i].to_f64() * CIRCLE / 2.0).to_f32()
+    // A star that is nearly black would not be seen: it is white.
+    let bright = 0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b
+    ground.to(if bright < 40.0 { WHITE } else { a }, s * s)
+}
+
+priv fn Painter.rain(mut p: Painter, go: f64, v: f32) {
+    let step = go.to_f32()
+    for i in 0..DROPS {
+        if !p.drops[i].on { continue }
+        p.drops[i].head += p.drops[i].speed * step * (1.0 + 0.6 * v)
+        if p.drops[i].head - p.drops[i].length > 9.0 { p.drops[i].on = false }
+    }
+    if p.dice.roll() >= std.f32.min(2.0 * (1.0 + 2.0 * v) * step, 1.0) { return }
+    let column = (p.dice.roll() * 12.0).to_u64() % COLUMNS
+    let speed = 5.0 * (0.75 + 0.5 * p.dice.roll())
+    let length = 3.5 + 2.0 * p.dice.roll()
+    let free: Option<u64> = .None
+    for i in 0..DROPS {
+        let d = p.drops[i]
+        // Not on one that has only just started there.
+        if d.on && d.column == column && d.head < d.length + 1.0 { return }
+        if !d.on && free is .None { free = .Some(i) }
+    }
+    if free is .Some(i) { p.drops[i] = Drop { on: true, column, head: -0.5, speed, length } }
+}
+
+priv fn Painter.wet(p: Painter, column: u64, row: u64, a: Tint, b: Tint) -> Tint {
+    let drop: f32 = 0.0
+    let tip: f32 = 0.0
+    for d in p.drops {
+        if !d.on || d.column != column { continue }
+        let behind = d.head - row.to_f32()
+        let much: f32 = if behind < -1.0 { 0.0 } else if behind < 0.0 { 1.0 + behind } else { std.f32.pow(std.f32.max(1.0 - behind / d.length, 0.0), 1.7) }
+        drop = std.f32.max(drop, much)
+        tip = std.f32.max(tip, 1.0 - std.f32.abs(behind))
+    }
+    b.times(0.07).to(a.to(WHITE, 0.5 * tip), drop)
+}
+
+/// Slow curtains of green, teal and purple. Whole turns of the angle only, so they close around the microphone.
+priv fn aurora(x: f64, row: f64, phase: f64, v: f64) -> Tint {
+    let th = x / 12.0 * CIRCLE
+    let y = row / 8.0
+    let t = phase * CIRCLE
+    let c1 = 0.5 + 0.5 * std.f64.sin(2.0 * th + 0.6 * t + 1.4 * std.f64.sin(2.3 * y + 0.35 * t))
+    let c2 = 0.5 + 0.5 * std.f64.sin(3.0 * th - 0.45 * t + 1.1 * std.f64.sin(1.7 * y - 0.5 * t))
+    let curtain = std.f64.pow(0.6 * c1 + 0.4 * c2, 1.4)
+    let over = 0.5 + 0.5 * std.f64.sin(3.2 * y - 0.4 * t + std.f64.sin(2.0 * th + 0.3 * t))
+    let light = std.f64.clamp(0.07 + 0.93 * curtain * (0.35 + 0.65 * over) + 0.3 * v, 0.0, 1.0).to_f32()
+    let s = (0.5 + 0.5 * std.f64.sin(th + 1.4 * y - 0.3 * t + 0.9 * std.f64.sin(2.0 * th + 0.2 * t))).to_f32()
+    let green = Tint { r: 40.0, g: 255.0, b: 110.0 }
+    let teal = Tint { r: 30.0, g: 215.0, b: 205.0 }
+    let purple = Tint { r: 150.0, g: 70.0, b: 235.0 }
+    (if s < 0.5 { green.to(teal, s * 2.0) } else { teal.to(purple, (s - 0.5) * 2.0) }).times(light)
+}
+
+/// Columns from `x` to 0 the short way round, -6 to 6.
+priv fn around(x: f64) -> f64 { part_of((x + 6.0) / 12.0) * 12.0 - 6.0 }
+
+/// Each blob: its column, how fast it goes up and down and where it begins, the same sideways, and its size in rows.
+priv const BLOBS: [[f64; 6]; 4] = [[1.0, 0.13, 0.0, 0.05, 1.0, 1.7], [4.0, 0.19, 2.1, 0.07, 3.0, 1.5], [7.0, 0.11, 4.0, 0.06, 5.0, 1.8], [10.0, 0.16, 5.3, 0.08, 0.5, 1.6]]
+
+/// Blobs of the first colour rise and sink over the second one and melt into each other.
+priv fn lava(x: f64, row: f64, phase: f64, a: Tint, b: Tint, v: f64) -> Tint {
+    let field: f64 = 0.0
+    for o in BLOBS {
+        let cx = o[0] + 1.2 * std.f64.sin(CIRCLE * o[3] * phase + o[4])
+        let cy = 4.0 + 3.7 * std.f64.sin(CIRCLE * o[1] * phase + o[2])
+        // Columns stand closer than rows.
+        let dx = around(x - cx) * 0.75
+        let dy = row - cy
+        let r = o[5] * (1.0 + 0.3 * v)
+        field += r * r / (dx * dx + dy * dy + 0.35)
+    }
+    b.times(0.18).to(a, smooth(0.9, 1.9, field.to_f32()))
+}
+
+priv fn plasma(x: f64, row: f64, phase: f64) -> Tint {
+    let th = x / 12.0 * CIRCLE
+    let y = row * 0.6
+    let t = phase * CIRCLE
+    let v = std.f64.sin(2.0 * th + t) + std.f64.sin(1.3 * y + 0.7 * t) + std.f64.sin(3.0 * th + 0.9 * y - 0.6 * t) + std.f64.sin(th + 1.5 * std.f64.sin(0.8 * y + 0.4 * t) - 0.5 * t)
+    rainbow(0.5 + v * 0.18 + phase * 0.08)
+}
+
+/// Three stripes of each colour, turning like the pole of a barber.
+priv fn spiral(x: f64, row: f64, phase: f64, a: Tint, b: Tint) -> Tint {
+    let u = 3.0 * x / 12.0 + 1.5 * row / 8.0 - phase
+    b.to(a, smooth(0.3, 0.7, (0.5 + 0.5 * std.f64.cos(CIRCLE * u)).to_f32()))
+}
+
+/// A bright head goes around; its tail follows the way it took up and down and fades from the second colour to black.
+priv fn comet(x: f64, row: f64, phase: f64, a: Tint, b: Tint, tail: f64) -> Tint {
+    // Columns behind the head; below 0 just ahead of it.
+    let ds = around(part_of(phase) * 12.0 - x)
+    if ds > tail || ds < -1.5 { return Tint.of(BLACK) }
+    let behind = std.f64.max(ds, 0.0)
+    let path = 4.0 + 3.0 * std.f64.sin(CIRCLE * 0.37 * (phase - behind / 12.0) + 0.7)
+    let dy = row - path
+    let across = std.f64.exp(0.0 - dy * dy / 1.6)
+    let along = if ds < 0.0 { std.f64.exp(0.0 - ds * ds * 2.5) } else { std.f64.pow(1.0 - ds / tail, 1.5) }
+    let hot = std.f64.exp(0.0 - ds * ds * 0.9).to_f32()
+    a.to(b, smooth(0.0, 0.8, (behind / tail).to_f32())).to(WHITE, 0.35 * hot).times((across * along).to_f32())
+}
+
+/// The loudest sample, 0 to 1, as the meter shows it: empty at -45 dB, full at -8 dB.
+pub fn fullness(peak: f32) -> f32 { std.f32.clamp((20.0 * std.f32.log10(std.f32.max(peak, 0.000001)) + 45.0) / 37.0, 0.0, 1.0) }
+
+/// Up at once, down slowly.
+pub fn settle(now: f32, to: f32, seconds: f32) -> f32 {
+    let slow: f32 = if to > now { 0.04 } else { 0.35 }
+    now + (to - now) * (1.0 - std.f32.exp(0.0 - seconds / slow))
+}

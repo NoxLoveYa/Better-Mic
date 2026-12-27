@@ -1,0 +1,121 @@
+/// How a picture gets to the QuadCast 2 S. It is sent again and again: as soon as nothing comes, the microphone shows its
+/// own lights. Nothing is ever kept in the microphone.
+namespace mic.light
+
+pub const MAKER: u16 = 0x03F0
+/// The lights are a USB device of their own beside the sound (0x0D84).
+pub const PRODUCT: u16 = 0x02B5
+
+const PACKET: u64 = 64
+
+/// A picture is a head and six packets of 20 lights each; the last twelve places stay empty.
+fn packets(picture: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let head = Vec.filled<u8>(PACKET, 0)
+    head[0] = 0x44
+    head[1] = 0x01
+    head[2] = 0x06
+    out.push(head)
+    for n in 0..6u64 {
+        let p = Vec.filled<u8>(PACKET, 0)
+        p[0] = 0x44
+        p[1] = 0x02
+        p[2] = n.to_u8()
+        for i in 0..60u64 { if n * 60 + i < picture.len { p[4 + i] = picture[n * 60 + i] } }
+        out.push(p)
+    }
+    out
+}
+
+/// What is written: without numbered reports Windows wants a 0 in front.
+fn on_wire(packet: [u8], numbered: bool) -> Vec<u8> {
+    if numbered { return packet.to_vec() }
+    let out: Vec<u8> = [0]
+    for b in packet { out.push(b) }
+    out
+}
+
+/// The microphone answers each packet, in one of two ways depending on its firmware.
+fn answers(report: [u8], a: u8, b: u8) -> bool {
+    (report.len >= 16 && report[0] == 0xFF && report[14] == a && report[15] == b) || (report.len >= 2 && report[0] == 0x45 && report[1] == b)
+}
+
+/// An answer to anybody's picture.
+fn an_answer(report: [u8]) -> bool { answers(report, 0x44, 1) || answers(report, 0x44, 2) }
+
+/// Something said to the microphone.
+enum Ask { Write { data: Vec<u8> }, Read { ms: u32 } }
+
+@derive(Eq, Show)
+enum Sent {
+    /// It has the picture. `strange` counts the answers that waited before anything was written: they were for another app.
+    Yes { strange: u64 }
+    /// A packet got no answer: most likely another app is at the lights.
+    Silent
+    /// It is gone, or the door is dead.
+    Lost { why: str }
+}
+
+/// Sends a picture and waits for the answer to each packet. What was waiting is read first: left alone, the firmware may
+/// stop listening.
+fn send(picture: [u8], numbered: bool, port: Ask -> Result<Vec<u8>, str>) -> Sent {
+    let strange: u64 = 0
+    for _ in 0..64u64 {
+        match port(.Read { ms: 0 }) {
+            .Err(why) => return .Lost { why }
+            .Ok(r) => {
+                if r.len() == 0 { break }
+                if an_answer(r) { strange += 1 }
+            }
+        }
+    }
+    for p in packets(picture) {
+        if port(.Write { data: on_wire(p, numbered) }) is .Err(why) { return .Lost { why } }
+        let t = std.perf.now_ns()
+        while true {
+            let gone = (std.perf.now_ns() - t) / 1000000
+            if gone >= 100 { return .Silent }
+            match port(.Read { ms: 100 - gone.to_u32() }) {
+                .Err(why) => return .Lost { why }
+                .Ok(r) => {
+                    if r.len() == 0 { return .Silent }
+                    if answers(r, p[0], p[1]) { break }
+                }
+            }
+        }
+    }
+    .Yes { strange }
+}
+
+/// Watches for answers to somebody else. Windows gives the answers of the microphone to everyone who has it open, so
+/// they mean that another app (NGENUITY, OpenRGB) sends pictures too. A slow one leaves some of ours clean, so the last
+/// six count.
+struct Watch { recent: u64 = 0, clean: u64 = 0 }
+
+/// True when another app is at the lights.
+fn Watch.add(mut w: Watch, strange: u64) -> bool {
+    w.recent = ((w.recent << 1) | (if strange > 0 { 1 } else { 0 })) & 63
+    w.clean = if strange > 0 { 0 } else { w.clean + 1 }
+    let n: u64 = 0
+    for i in 0..6u32 { n += (w.recent >> i) & 1 }
+    n >= 3
+}
+
+/// In which order doors are tried; `.None` for those never to be opened: mice, keyboards and the like belong to Windows.
+fn rank(page: u16, usage: u16, worked: bool) -> Option<u64> {
+    if page < 0xFF00 { return .None }
+    if worked { return .Some(0) }
+    // The lights are at usage 0xFF00 of page 0xFF13. Another door has that page too, but never answers.
+    if page == 0xFF13 && usage == 0xFF00 { return .Some(1) }
+    if page == 0xFF13 { return .Some(2) }
+    .Some(3)
+}
+
+/// Seconds until the next try after so many in vain.
+fn patience(tries: u64) -> u64 { if tries >= 4 { 60 } else { 5u64 << tries.to_u32() } }
+
+/// Pictures in a second: `base`, or fewer when each takes long to send, with some room left.
+fn rate(base: u64, ms: f32) -> u64 {
+    if ms <= 30.0 { return base }
+    std.num.max(std.num.min((1000.0 / (ms * 1.25)).to_u64(), base), 1)
+}
