@@ -106,6 +106,18 @@ def clean(x, f):
     return 10 * np.log10(tone / p.sum()), np.sqrt(np.mean(x**2) * 2)
 
 
+def fault(x, f):
+    """Where a tone breaks, for how long, and how loud it still is there."""
+    n = SR // 200
+    z = np.convolve(x * np.exp(-2j * np.pi * f * np.arange(len(x)) / SR), np.hanning(n) / n * 4, "same")[n:-n:48]
+    turn = np.angle(z[1:] * np.conj(z[:-1])) / (2 * np.pi * f) * 1000
+    turn -= np.median(turn)
+    bad = np.flatnonzero((np.abs(turn) * f > 5) | (np.abs(z[1:]) < 0.9 * np.median(np.abs(z))))
+    if not len(bad):
+        return "no break, the tone wavers"
+    return f"breaks for {len(bad)} ms from {bad[0] / 1000 + n / SR:.2f} s to {bad[-1] / 1000 + n / SR:.2f} s, at its lowest {np.abs(z).min() / np.median(np.abs(z)) * 100:.0f} %"
+
+
 def other_end(name):
     """The microphone at the other end of a virtual cable, or None."""
     return re.sub("(?i)cable input", "Cable Output", name) if "cable input" in name.lower() else None
@@ -139,8 +151,7 @@ def verdict(name, x):
         s, level = clean(y[at : at + int(2.5 * SR)], f)
         level = 20 * np.log10(level / 0.25)
         if s <= 40:
-            found = np.abs(np.fft.rfft(y[at : at + int(2.5 * SR)] * np.hanning(len(y[at : at + int(2.5 * SR)]))))
-            out.append(f"most at {np.argmax(found) / 2.5:.0f} Hz")
+            out.append(fault(y[at : at + int(2.5 * SR)], f))
         good &= s > 40 and abs(level) < 1
         out.append(f"{f} Hz: clean {s:5.1f} dB, level {level:+5.2f} dB")
     print(" | ".join(out), flush=True)
@@ -174,6 +185,10 @@ def live(a, b, chain, times):
             measure(a, b, f"{WORK}/tones.f32", f"{WORK}/{name}.f32")
             p.wait()
             verdict(name, x)
+            missed = re.findall(r"^(\d+) ms .* missed (\d+)", open(f"{WORK}/{name}.log").read(), re.M)
+            for (_, was), (ms, now) in zip(missed, missed[1:]):
+                if now != was:
+                    print(f"     the output ran empty {int(now) - int(was)} times before {int(ms) / 1000:.1f} s of the run", flush=True)
 
 
 if __name__ == "__main__":

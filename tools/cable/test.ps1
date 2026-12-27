@@ -177,5 +177,5 @@ Start-Process out\stage\better-mic.exe '--quit' -Wait
 $app.WaitForExit(10000) | Out-Null
 
 # Both engines by turns, over the real cable.
-if (Test-Path out\original\target\release\engine.exe) { python tools\compare\compare.py live $play $cable - 3 | Out-Host }
+if (Test-Path out\original\target\release\engine.exe) { python tools\compare\compare.py live $play $cable - 6 | Out-Host }
 exit $script:bad

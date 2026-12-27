@@ -12,9 +12,9 @@ Lock {
       name: "buk"
       url: "https://github.com/NoxLoveYa/blood-ui-kit.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.3"
-      commit: "94afc1e1cd3e3c569184698e8f27f840ff83b619"
-      hash: "blake3:d15f23dcccf7eb42925761e0d52ff7432fbb5b1418e08a1e8ec75ffc9e5f3cc9"
+      ref: "refs/tags/v0.1.4"
+      commit: "e757e0d4fff302cb48c180c7f882688e3ee165c2"
+      hash: "blake3:107bbc2808154052856ac6894c9e02858d26f85f184651805a51bd62fcc6e9a7"
       path: "kit"
       deps: ["motion", "ui", "ui.tokens"]
       caps: [.Env, .Fs]
@@ -25,11 +25,11 @@ Lock {
       name: "buk.desktop"
       url: "https://github.com/NoxLoveYa/blood-ui-kit.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.3"
-      commit: "94afc1e1cd3e3c569184698e8f27f840ff83b619"
-      hash: "blake3:c825f9a1c736cd1d9a704c79b424c679e205b0f7bb46c1a1232b76d0c168f4a2"
+      ref: "refs/tags/v0.1.4"
+      commit: "e757e0d4fff302cb48c180c7f882688e3ee165c2"
+      hash: "blake3:8dd2e10a2e62727efcf4c1ed97a5ea1f753f94893350415259ce4ca6d0155d43"
       path: "desktop"
-      deps: ["ui"]
+      deps: ["image", "ui"]
       caps: [.Scheduler]
       allow_ffi: true
       allow_callbacks: ["buk_tray_proc"]
@@ -49,6 +49,15 @@ Lock {
       commit: "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
       hash: "blake3:f70998f96a2e72c7369e3a3abe2e533e41d3e46b9f6ebeb4503918e69de629e1"
       path: "pkg/gpu"
+    }
+    LockedDep {
+      name: "image"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.24"
+      commit: "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
+      hash: "blake3:bee8780476b76997296784ad15dbf615c57e1adab89f4223d501029fb91e6af0"
+      path: "pkg/image"
     }
     LockedDep {
       name: "motion"
