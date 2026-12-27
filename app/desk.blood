@@ -93,14 +93,14 @@ linear struct Fetcher {
     thread: Option<std.sys.Thread<()>>
 }
 
-priv linear struct FetchJob { told: std.sync.Shared<std.sync.Mutex<Told>>, root: str, what: mic.win.Extra, build: str }
+priv linear struct FetchJob { told: std.sync.Shared<std.sync.Mutex<Told>>, temp: str, what: mic.win.Extra, build: str }
 
 fn Fetcher.new() -> Fetcher { Fetcher { told: std.sync.Shared.new_mutex<Told>(Told {}), thread: .None } }
 
-fn Fetcher.start(mut f: Fetcher, root: str, what: mic.win.Extra, build: str) needs { mic.win.Win, buk.desktop.Sys, std.sys.Threads } {
+fn Fetcher.start(mut f: Fetcher, temp: str, what: mic.win.Extra, build: str) needs { mic.win.Win, buk.desktop.Sys, std.sys.Fs, std.sys.Threads } {
     if f.thread is .Some(_) { return }
     f.told.with_mutex { mut t => t = Told {} }
-    let job = FetchJob { told: f.told.share(), root: root.clone(), what, build: build.clone() }
+    let job = FetchJob { told: f.told.share(), temp: temp.clone(), what, build: build.clone() }
     match std.sys.Thread.spawn(move job, std.sys.Thread.Options { name: .Some("mic-install") }, { move j => fetch(move j) }) {
         .Ok(t) => if move std.mem.replace(mut f.thread, .Some(move t)) is .Some(old) { std.sys.Thread.join(move old) }
         .Err(e) => {
@@ -112,10 +112,10 @@ fn Fetcher.start(mut f: Fetcher, root: str, what: mic.win.Extra, build: str) nee
     }
 }
 
-priv fn fetch(move j: FetchJob) needs { mic.win.Win, buk.desktop.Sys } {
-    let FetchJob { told, root, what, build } = move j
+priv fn fetch(move j: FetchJob) needs { mic.win.Win, buk.desktop.Sys, std.sys.Fs } {
+    let FetchJob { told, temp, what, build } = move j
     let end = try {
-        mic.win.install(root, what, build, false, { stage =>
+        mic.win.install(temp, what, build, false, { stage =>
             told.with_mutex { mut t => t.stage = .Some(stage) }
             buk.desktop.wake()
         })?

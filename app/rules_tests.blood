@@ -303,6 +303,23 @@ test "lights are painted in one step, on both sides, and undone" {
         let red: u64 = 0
         for c in x.s.saved.look.paint { if c == (mic.light.Rgb { r: 255, g: 0, b: 0 }) { red += 1 } }
         assert red == 8
+        // Two halves: the colours meet in the middle and nowhere else.
+        x.s.saved.look.linked = false
+        x.s.saved.look.top = mic.light.Rgb { r: 200, g: 0, b: 0 }
+        x.s.saved.look.bottom = mic.light.Rgb { r: 0, g: 0, b: 100 }
+        let painted = x.s.saved.look.paint.clone()
+        let two = x.s.saved.look.clone()
+        update(mut x.s, mut x.k, .Fill { i: 1 })
+        for i in 0..mic.light.LEDS {
+            let (_c, r) = mic.light.place(i)
+            let want = if r < 4 { x.s.saved.look.top } else if r > 4 { x.s.saved.look.bottom } else { mic.light.Rgb { r: 100, g: 0, b: 50 } }
+            assert x.s.saved.look.paint[i] == want
+        }
+        update(mut x.s, mut x.k, .LightUndo { back: true })
+        assert x.s.saved.look == two && x.s.saved.look.paint == painted
+        x.s.saved.look.linked = was.linked
+        x.s.saved.look.top = was.top
+        x.s.saved.look.bottom = was.bottom
         assert x.s.asks.len() >= 1
         x.changed()
         x.ctrl(.Char { ch: 'z' })
@@ -333,5 +350,12 @@ test "every control has a name" {
             for line in std.text.split(x.heard(), "\n") { assert std.text.trim(line) != "button" }
         }
         x.close()
+    }
+}
+/// When it fails: `embed app/fonts/icons.ttf app/icons.blood app ICONS`.
+test "the icons in the program are those of the file" {
+    provide { std.sys.Host } {
+        let real = try { std.sys.Fs.read("app/fonts/icons.ttf")? } catch { _ => [] }
+        assert !real.is_empty() && mic.dsp.bytes_of(ICONS[0..]) == real
     }
 }

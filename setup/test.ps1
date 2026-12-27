@@ -40,6 +40,7 @@ try {
     $two = Build '1.0.1'
     Check 'it installs' ((Setup $one @('/SILENT')) -eq 0 -and (Test-Path $exe))
     Check 'with a shortcut in the Start menu, and none on the desktop' ((Test-Path "$menu\Better Mic Test.lnk") -and -not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\Better Mic Test.lnk"))
+    Check 'the licences are beside it' (Test-Path (Join-Path (Split-Path $exe) 'Licences.txt'))
     Check 'the program is the one that was built' ((Get-FileHash $exe).Hash -eq (Get-FileHash "$root\out\stage\better-mic.exe").Hash)
     $p = Start-Process $exe -PassThru
     Start-Sleep 4

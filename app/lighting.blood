@@ -65,6 +65,11 @@ fn State.lights_undo(mut s: State, back: bool) {
 fn State.first_painting(mut s: State) {
     if s.saved.look.painted { return }
     s.saved.look.painted = true
+    s.halves()
+}
+
+/// The two colours as "Solid" shows them.
+priv fn State.halves(mut s: State) {
     let (top, bottom) = (s.saved.look.top, s.saved.look.bottom)
     s.fill_with({ _c, r => if r < 4 { 0.0 } else if r > 4 { 1.0 } else { 0.5 } }, top, bottom)
 }
@@ -133,7 +138,7 @@ priv fn State.used_colour(mut s: State) {
     for c in old { if c != now && s.paint.recent.len() < 8 { s.paint.recent.push(c) } }
 }
 
-const FILLS: [str; 4] = ["All like the brush", "Top to bottom", "Front to back", "All off"]
+const FILLS: [str; 5] = ["All like the brush", "Two halves", "Top to bottom", "Front to back", "All off"]
 
 fn State.fill(mut s: State, i: i64) {
     s.lights_remember("")
@@ -143,8 +148,9 @@ fn State.fill(mut s: State, i: i64) {
             s.fill_with({ _c, _r => 0.0 }, brush, brush)
             s.used_colour()
         }
-        1 => s.fill_with({ _c, r => r.to_f32() / 8.0 }, top, bottom)
-        2 => s.fill_with({ c, _r => std.f32.abs(c.to_f32() - 6.0) / 6.0 }, top, bottom)
+        1 => s.halves()
+        2 => s.fill_with({ _c, r => r.to_f32() / 8.0 }, top, bottom)
+        3 => s.fill_with({ c, _r => std.f32.abs(c.to_f32() - 6.0) / 6.0 }, top, bottom)
         _ => s.fill_with({ _c, _r => 0.0 }, mic.light.BLACK, mic.light.BLACK)
     }
     s.lit()

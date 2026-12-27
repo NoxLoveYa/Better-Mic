@@ -12,9 +12,9 @@ Lock {
       name: "buk"
       url: "https://github.com/NoxLoveYa/blood-ui-kit.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.4"
-      commit: "e757e0d4fff302cb48c180c7f882688e3ee165c2"
-      hash: "blake3:107bbc2808154052856ac6894c9e02858d26f85f184651805a51bd62fcc6e9a7"
+      ref: "refs/tags/v0.1.5"
+      commit: "396a8baa5ad4bdfee20ed23b2a61ddd8cfd7dab3"
+      hash: "blake3:392bbeef337c286aa1eb6ea2702bbbfa751f2c3d7a5f93182daf733a01d33386"
       path: "kit"
       deps: ["motion", "ui", "ui.tokens"]
       caps: [.Env, .Fs]
@@ -25,8 +25,8 @@ Lock {
       name: "buk.desktop"
       url: "https://github.com/NoxLoveYa/blood-ui-kit.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.1.4"
-      commit: "e757e0d4fff302cb48c180c7f882688e3ee165c2"
+      ref: "refs/tags/v0.1.5"
+      commit: "396a8baa5ad4bdfee20ed23b2a61ddd8cfd7dab3"
       hash: "blake3:8dd2e10a2e62727efcf4c1ed97a5ea1f753f94893350415259ce4ca6d0155d43"
       path: "desktop"
       deps: ["image", "ui"]
@@ -130,6 +130,15 @@ Lock {
       commit: "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
       hash: "blake3:11e3b5231103b3a22b7a79e06893b488c899e4028f193fd193d4a3942bc6c4a6"
       path: "pkg/ui/tokens"
+    }
+    LockedDep {
+      name: "zip"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.24"
+      commit: "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
+      hash: "blake3:951c1133ef0bbb5eb0bc53469f510a1b6b005c0ef0e2cbe7f255a96318cc5caa"
+      path: "pkg/zip"
     }
   ]
 }

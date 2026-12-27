@@ -7,6 +7,7 @@
 | `mic/win/` | Devices of Windows (WASAPI), the engine, NVIDIA, USB, installing the cable. |
 | `mic/light/`, `mic/tune/`, `mic/save/` | The lights, the tuning, the files. |
 | `setup/` | What the installer of blood-ui-kit needs to know. |
+| `mic/dsp/weights.blood`, `app/icons.blood` | The weights of RNNoise and the icons as constants, so that they are inside the program. `tools/embed` writes them. |
 | `tools/` | `chain` runs filters over a file, `live` drives the engine from a terminal, `compare` measures against 0.3.0. |
 
 ## The way of the sound
@@ -24,8 +25,6 @@ A microphone or an output that is unplugged is waited for and never swapped for 
 
 | What | Why |
 |---|---|
-| `mic/native/data.c`, `app/native/icons.c` | A few lines of C that put a file into the program: the weights of RNNoise, and the icons. Blood 0.0.24 can't embed a file. No sound and no logic is in C. |
-| PowerShell in `mic/win/extras.blood` | Downloads the installers of VB-Audio and NVIDIA, checks who signed them and starts them with administrator rights. It runs only when you press "Install". |
 | `setup/*.iss`, `*.ps1` | Inno Setup does the installing, and the scripts build. |
 | `tools/*.py`, `tools/compare/original/` | For development: the icon, and the comparison with the Rust version. Not in the program. |
 

@@ -1,7 +1,7 @@
 /// `chain <in> <preset.json> <out>`: raw 48 kHz mono sound in 32 bit floats goes through the filters of a preset.
 namespace chain
 
-fn work(from: str, preset: str, to: str) needs { std.sys.Fs, std.sys.Stdio, mic.dsp.Data, mic.win.Win, mic.win.Call } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn work(from: str, preset: str, to: str) needs { std.sys.Fs, std.sys.Stdio, mic.win.Win, mic.win.Call } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let filters = mic.dsp.read_chain(std.json.Value.parse(std.sys.Fs.read_text(preset)?)?, "f", true)
     let chain = mic.dsp.Chain.new()
     chain.apply(filters)
@@ -33,7 +33,7 @@ fn said(what: str) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.Unsafe } { provide { mic.dsp.Data, mic.win.Win, mic.win.Call } {
+    provide { std.sys.Host, std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         let a = std.os.args()
         if a.len() < 3 {
             std.sys.Stdio.eprintln("chain <in.f32> <preset.json> <out.f32>")

@@ -22,6 +22,7 @@ pub shareable extern service Win {
     @target(os: "windows") fn alloc(flags: u32, bytes: u64) -> u64 = "LocalAlloc"
     @target(os: "windows") fn free(at: u64) -> u64 = "LocalFree"
     @target(os: "windows") fn write_u8(at: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
+    @target(os: "windows") fn write_u16(at: u64, @ptr from: [u16], bytes: u64) = "RtlMoveMemory"
 
     @target(os: "windows") fn com_start(reserved: u64, how: u32) -> i32 = "CoInitializeEx"
     @target(os: "windows") fn com_end() = "CoUninitialize"
@@ -59,6 +60,22 @@ pub shareable extern service Win {
     @target(os: "windows") fn hid_queue(file: u64, reports: u32) -> u8 = "HidD_SetNumInputBuffers"
     @target(os: "windows") fn hid_caps(facts: u64, @ptr mut caps: [u16]) -> i32 = "HidP_GetCaps"
     @target(os: "windows") fn hid_values(kind: u32, @ptr mut values: [u8], mut count: u16, facts: u64) -> i32 = "HidP_GetValueCaps"
+
+    @target(os: "windows") fn http_open(@ptr agent: [u16], access: u32, proxy: u64, around: u64, flags: u32) -> u64 = "WinHttpOpen"
+    @target(os: "windows") fn http_connect(session: u64, @ptr server: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect"
+    @target(os: "windows") fn http_request(line: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, from: u64, takes: u64, flags: u32) -> u64 = "WinHttpOpenRequest"
+    @target(os: "windows") fn http_send(ask: u64, headers: u64, size: u32, more: u64, more_size: u32, total: u32, context: u64) -> i32 = "WinHttpSendRequest"
+    @target(os: "windows") fn http_answer(ask: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse"
+    @target(os: "windows") fn http_number(ask: u64, what: u32, name: u64, mut value: u32, mut size: u32, index: u64) -> i32 = "WinHttpQueryHeaders"
+    @target(os: "windows") fn http_read(ask: u64, @ptr mut to: [u8], size: u32, mut done: u32) -> i32 = "WinHttpReadData"
+    @target(os: "windows") fn http_close(handle: u64) -> i32 = "WinHttpCloseHandle"
+    /// 0 when the signature is good. `data` is a WINTRUST_DATA.
+    @target(os: "windows") fn trust(window: u64, @ptr how: [u8], data: u64) -> i32 = "WinVerifyTrust"
+    @target(os: "windows") fn trust_facts(state: u64) -> u64 = "WTHelperProvDataFromStateData"
+    @target(os: "windows") fn trust_signer(facts: u64, index: u32, counter: i32, counter_index: u32) -> u64 = "WTHelperGetProvSignerFromChain"
+    @target(os: "windows") fn trust_link(signer: u64, index: u32) -> u64 = "WTHelperGetProvCertFromChain"
+    @target(os: "windows") fn name_in(certificate: u64, kind: u32, flags: u32, mut form: u32, @ptr mut to: [u16], size: u32) -> u32 = "CertGetNameStringW"
+    @target(os: "windows") fn open_as(about: u64) -> i32 = "ShellExecuteExW"
 }
 
 /// Calls through an address: the methods of COM objects, and the functions of NVIDIA's library.

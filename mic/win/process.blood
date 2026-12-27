@@ -78,14 +78,3 @@ pub fn Program.end(move p: Program) -> u32 needs { Win } {
     let _ = Win.close(p.from)
     code
 }
-
-/// The command that runs a script in the PowerShell every Windows has. `root` is the folder of Windows: a program named
-/// powershell beside ours is not started.
-pub fn powershell(root: str, script: str) -> str {
-    let raw: Vec<u8> = []
-    for u in std.utf16.utf8_to_utf16(script) {
-        raw.push((u & 255).to_u8())
-        raw.push((u >> 8).to_u8())
-    }
-    "\"$root\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${std.enc.base64_str(raw, .Standard)}"
-}

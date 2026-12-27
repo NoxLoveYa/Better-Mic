@@ -4,11 +4,11 @@ namespace mic.dsp
 priv const TURN: f64 = 6.283185307179586
 
 /// A chain of one filter with these settings runs over `x`.
-priv fn through(kind: str, params: str, x: [f32]) -> Vec<f32> needs { Data, mic.win.Win, mic.win.Call } {
+priv fn through(kind: str, params: str, x: [f32]) -> Vec<f32> needs { mic.win.Win, mic.win.Call } {
     run_preset("[{\"id\":\"a\",\"kind\":\"$kind\",\"enabled\":true,\"params\":$params}]", x)
 }
 
-priv fn run_preset(preset: str, x: [f32]) -> Vec<f32> needs { Data, mic.win.Win, mic.win.Call } {
+priv fn run_preset(preset: str, x: [f32]) -> Vec<f32> needs { mic.win.Win, mic.win.Call } {
     let chain = Chain.new()
     let filters: Vec<Filter> = try { read_chain(std.json.Value.parse(preset)?, "f", true) } catch { _ => [] }
     assert filters.len() > 0
@@ -59,20 +59,20 @@ priv fn last(x: [f32]) -> [f32] { x[x.len - FRAME..] }
 priv fn lowered(x: [f32], y: [f32]) -> f32 { loudness(x[x.len - 48000..]) - loudness(y[y.len - 48000..]) }
 
 test "every filter gives numbers" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         let x = wave(220.0, 0.5, 20)
         for k in KINDS { for v in through(k.key(), "{}", x) { assert v - v == 0.0 } }
     } }
 }
 
 test "the limiter holds its ceiling" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         assert peak_of(through("limiter", "{\"threshold\":-6.0}", wave(220.0, 1.0, 10))) <= from_db(-6.0) + 0.0001
     } }
 }
 
 test "the gate shuts out the quiet and lets the loud through" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         let quiet = through("gate", "{}", wave(220.0, 0.001, 40))
         assert peak_of(last(quiet)) < 0.0001
         let loud = through("gate", "{}", wave(220.0, 0.5, 40))
@@ -81,14 +81,14 @@ test "the gate shuts out the quiet and lets the loud through" {
 }
 
 test "the compressor lowers the loud" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         let y = through("compressor", "{\"threshold\":-30.0,\"ratio\":8.0}", wave(220.0, 0.5, 40))
         assert peak_of(last(y)) < 0.3
     } }
 }
 
 test "a flat equalizer changes nothing, and the delay moves the sound" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         let y = through("eq3", "{}", wave(220.0, 0.5, 20))
         assert std.f32.abs(peak_of(last(y)) - 0.5) < 0.01
         let click = Vec.filled<f32>(960, 0.0)
@@ -98,7 +98,7 @@ test "a flat equalizer changes nothing, and the delay moves the sound" {
 }
 
 test "hum of a known frequency goes" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         let a = hum(50.0, -30.0, 200)
         assert lowered(a, through("dehum", "{\"frequency\":\"50\"}", a)) >= 20.0
         let b = hum(60.0, -30.0, 200)
@@ -107,7 +107,7 @@ test "hum of a known frequency goes" {
 }
 
 test "removing hum leaves the voice" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         let x = wave(1000.0, 0.3, 200)
         assert std.f32.abs(lowered(x, through("dehum", "{\"frequency\":\"60\",\"harmonics\":8}", x))) < 0.5
         assert std.f32.abs(lowered(x, through("dehum", "{}", x))) < 0.5
@@ -115,7 +115,7 @@ test "removing hum leaves the voice" {
 }
 
 test "hum is found by itself in the pauses" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         let a = hum(60.0, -45.0, 800)
         assert lowered(a, through("dehum", "{\"frequency\":\"auto\"}", a)) >= 20.0
         let b = hum(50.0, -45.0, 800)
@@ -127,7 +127,7 @@ test "hum is found by itself in the pauses" {
 }
 
 test "going from 50 to 60 Hz makes no bang" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         let x: Vec<f32> = []
         for i in 0..1000 * FRAME { x.push(hum_at(i, if i < 400 * FRAME { 50.0 } else { 60.0 }, -20.0)) }
         let y = through("dehum", "{\"frequency\":\"auto\"}", x)
@@ -158,7 +158,7 @@ test "silence, hiss and loud speech never pick another mains frequency" {
 }
 
 test "steady noise gets quieter" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         let seed: u64 = 12345
         let x: Vec<f32> = []
         for i in 0..FRAME * 100 {
@@ -171,7 +171,7 @@ test "steady noise gets quieter" {
 }
 
 test "each filter sounds as it did in the Rust version" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         // The sound of tools/golden.py.
         let x: Vec<f32> = []
         for i in 0..96000u64 {
@@ -200,4 +200,11 @@ test "a chain survives its way through a file" {
     assert chain[1].on && chain[1].number("gain", 0.0) == -3.5
     let again: Vec<Filter> = try { read_chain(std.json.Value.parse(chain_json(chain).encode())?, "n", true) } catch { _ => [] }
     assert same(chain, again)
+}
+/// When it fails: `embed mic/dsp/weights.rnn mic/dsp/weights.blood mic.dsp WEIGHTS`.
+test "the weights in the program are those of the file" {
+    provide { std.sys.Host } {
+        let real = try { std.sys.Fs.read("mic/dsp/weights.rnn")? } catch { _ => [] }
+        assert real.len() == 87521 && bytes_of(WEIGHTS[0..]) == real
+    }
 }

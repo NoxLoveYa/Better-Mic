@@ -50,4 +50,5 @@ there, does not touch the start with Windows and takes over no old settings.
 ## Thanks to
 
 RNNoise by Jean-Marc Valin and nnnoiseless by Joe Neeman: the noise remover is a port of it, and the licence of its weights is in
-[mic/native/RNNOISE-COPYING.txt](mic/native/RNNOISE-COPYING.txt). VB-Cable is by VB-Audio, who live from donations.
+[mic/dsp/RNNOISE-COPYING.txt](mic/dsp/RNNOISE-COPYING.txt). VB-Cable is by VB-Audio, who live from donations.
+The installer puts [the licences](setup/Licences.txt) beside the program.

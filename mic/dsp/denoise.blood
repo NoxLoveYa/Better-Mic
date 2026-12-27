@@ -18,7 +18,7 @@ struct Denoise {
     wet: Vec<f32>
 }
 
-fn Denoise.new() -> Denoise needs { Data } {
+fn Denoise.new() -> Denoise {
     Denoise { rnn: Rnnoise.new(), dry: Vec.filled(FRAME, 0.0), wet: Vec.filled(FRAME, 0.0) }
 }
 

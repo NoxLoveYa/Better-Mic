@@ -1,0 +1,6 @@
+/// Writes a file as Blood, so that it is inside a program.
+Package {
+    name: "embed"
+    version: "1.0.0"
+    entry: "embed.main"
+}

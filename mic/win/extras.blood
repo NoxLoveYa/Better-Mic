@@ -50,93 +50,99 @@ pub enum Stage {
     Installing
 }
 
-priv const FETCH: str = r#"$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$dir = Join-Path ([IO.Path]::GetTempPath()) ('better-mic-' + [Guid]::NewGuid().ToString('N'))
-$failed = $false
-try {
-    New-Item -ItemType Directory $dir | Out-Null
-    $file = Join-Path $dir '{FILE}'
-    Add-Type -AssemblyName System.Net.Http
-    $client = New-Object System.Net.Http.HttpClient
-    $client.Timeout = [TimeSpan]::FromMinutes(60)
-    $resp = $client.GetAsync('{URL}', [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-    [void]$resp.EnsureSuccessStatusCode()
-    $total = [long]$resp.Content.Headers.ContentLength
-    $in = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
-    $out = [IO.File]::Create($file)
-    try {
-        $buf = New-Object byte[] 1048576
-        $done = 0L
-        $last = 0L
-        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
-            $out.Write($buf, 0, $n)
-            $done += $n
-            if ($done - $last -ge {EVERY}) { $last = $done; 'PROGRESS {0} {1}' -f $done, $total }
-        }
-    } finally {
-        $out.Dispose()
-        $in.Dispose()
-    }
-    'STAGE verify'
-    {UNPACK}
-    $sig = Get-AuthenticodeSignature $exe
-    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '{SIGNER}') { throw ('The installer is not signed by {MAKER} ({0}).' -f $sig.Status) }
-    if ('{DRY}' -ne 'yes') {
-        'STAGE install'
-        Start-Process $exe -Verb RunAs -Wait
-    }
-} catch {
-    $e = $_.Exception
-    while ($e.InnerException) { $e = $e.InnerException }
-    'ERROR ' + ($e.Message -replace '\s+', ' ')
-    $failed = $true
-} finally {
-    Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
-}
-if ($failed) { exit 1 }
-"#
-/// `dry` fetches and checks, and stops before it installs.
-fn script_for(extra: Extra, build: str, dry: bool) -> str {
-    let (url, file, every, unpack, signer, maker) = match extra {
-        .Cable => (
-            "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip", "cable.zip", "131072"
-            r#"Expand-Archive $file -DestinationPath $dir -Force; $exe = Join-Path $dir 'VBCABLE_Setup_x64.exe'; if (-not (Test-Path $exe)) { throw 'The archive has no installer in it.' }"#
-            "Burel|VB-Audio", "VB-Audio"
-        )
-        .Nvidia => ("https://international.download.nvidia.com/Windows/broadcast/sdk/AFX/2025-01-21_NVIDIA_AFX_SDK_Win_v1.6.1.2-GA_$build.exe", "nvidia-afx.exe", "4194304", r#"$exe = $file"#, "NVIDIA", "NVIDIA")
-    }
-    let s = FETCH
-    for (hole, text) in [("{URL}", url), ("{FILE}", file), ("{EVERY}", every), ("{UNPACK}", unpack), ("{SIGNER}", signer), ("{MAKER}", maker), ("{DRY}", if dry { "yes" } else { "no" })] { s = std.text.replace(s, hole, text) }
-    s
-}
+/// Where a thing comes from, the file it comes as, and who has to have signed it.
+priv struct Source { url: str, file: str, signers: [str; 2], maker: str }
 
-/// What a line of the script says: a new stage, or what went wrong.
-priv enum Said { Now { stage: Stage }, Wrong { why: str }, Nothing }
-
-priv fn said(line: str) -> Said {
-    let words = std.text.split(line, " ")
-    if words[0] == "PROGRESS" && words.len() == 3 {
-        return .Now { stage: .Fetching { done: std.text.parse_u64(words[1]) catch { _ => 0 }, total: std.text.parse_u64(words[2]) catch { _ => 0 } } }
-    }
-    if line == "STAGE verify" { return .Now { stage: .Checking } }
-    if line == "STAGE install" { return .Now { stage: .Installing } }
-    if words[0] == "ERROR" { return .Wrong { why: std.text.strip_prefix(line, "ERROR ") catch { _ => line.clone() } } }
-    .Nothing
-}
-
-/// Fetches, checks and installs. It takes as long as the user does with the installer.
-pub fn install(root: str, extra: Extra, build: str, dry: bool, told: Stage -> ()) needs { Win } fails { Refused } {
-    let trouble = "The installer did not finish."
-    let p = Program.start(powershell(root, script_for(extra, build, dry)))?
-    while p.line() is .Some(line) {
-        match said(line) {
-            .Now { stage } => told(stage)
-            .Wrong { why } => { trouble = why }
-            .Nothing => {}
+priv fn source_of(extra: Extra, build: str) -> Source {
+    match extra {
+        .Cable => Source { url: "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip", file: "cable.zip", signers: ["burel", "vb-audio"], maker: "VB-Audio" }
+        .Nvidia => Source {
+            url: "https://international.download.nvidia.com/Windows/broadcast/sdk/AFX/2025-01-21_NVIDIA_AFX_SDK_Win_v1.6.1.2-GA_$build.exe"
+            file: "nvidia-afx.exe", signers: ["nvidia", "nvidia"], maker: "NVIDIA"
         }
     }
-    if p.end() != 0 { fail Refused { why: trouble } }
+}
+
+const CABLE_SETUP: str = "VBCABLE_Setup_x64.exe"
+/// Every folder it fetches into begins with it.
+const FOLDER: str = "better-mic-"
+
+/// A plain name, which can't lead out of the folder it is unpacked to.
+priv fn is_plain(name: str) -> bool {
+    if name == "" || name == "." || name == ".." { return false }
+    for b in std.bytes.of_str(name) { if b < 32 || b == 47 || b == 92 || b == 58 { return false } }
+    true
+}
+
+/// Unpacks a flat archive into `dir`.
+priv fn unpack(archive: str, dir: str) needs { Win, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(archive)?
+    let broken = "The archive is damaged."
+    let all = zip.Archive.from_bytes(bytes[0..]) catch { _ => fail Refused { why: broken } }
+    if all.find(CABLE_SETUP) is .None { fail Refused { why: "The archive has no installer in it." } }
+    for i in 0..all.entries().len {
+        let name = all.entries()[i].path.clone()
+        if !is_plain(name) { continue }
+        let plain = all.bytes_at(i, zip.Options.default()) catch { _ => fail Refused { why: broken } }
+        let f = NewFile.make("$dir\\$name")?
+        let went = try { f.put(plain[0..])?; "" } catch { Refused { why } => why }
+        f.close()
+        if went != "" { fail Refused { why: went } }
+    }
+}
+
+priv fn fetch_and_start(extra: Extra, build: str, dir: str, dry: bool, told: Stage -> ()) needs { Win, std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let from = source_of(extra, build)
+    let file = "$dir\\${from.file}"
+    let every: u64 = if extra == .Cable { 1 << 17 } else { 1 << 22 }
+    let next = every
+    let f = NewFile.make(file)?
+    let went = try {
+        fetch(from.url, f, { done, total =>
+            if done >= next {
+                next = done + every
+                told(.Fetching { done, total })
+            }
+        })?
+        ""
+    } catch { Refused { why } => why }
+    f.close()
+    if went != "" { fail Refused { why: went } }
+    told(.Checking)
+    if extra == .Cable { unpack(file, dir)? }
+    let program = if extra == .Cable { "$dir\\$CABLE_SETUP" } else { file }
+    // From before the check to the end of the installer nobody can put another file in its place.
+    let held = hold_still(program)?
+    defer { let _ = Win.close(held) }
+    let who = std.text.lower(signer(program, held) ?? "")
+    if !std.text.contains(who, from.signers[0]) && !std.text.contains(who, from.signers[1]) { fail Refused { why: "The installer is not signed by ${from.maker}." } }
+    if dry { return }
+    told(.Installing)
+    run_as_admin(program, dir)?
+}
+
+/// Fetches, checks and installs. It takes as long as the user does with the installer. `temp` is the folder for temporary
+/// files.
+pub fn install(temp: str, extra: Extra, build: str, dry: bool, told: Stage -> ()) needs { Win, std.sys.Fs } fails { Refused } {
+    // What is left of one that Better Mic was closed in. Files that are still in use stay.
+    try { for e in std.sys.Fs.list(temp)? { if is_ours(e.name) { let _ = try { std.sys.Fs.remove_tree("$temp\\${e.name}")?; true } catch { _ => false } } } } catch { _ => () }
+    let dir = "$temp\\$FOLDER${std.perf.now_ns()}"
+    let why = try {
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        fetch_and_start(extra, build, dir, dry, told)?
+        ""
+    } catch {
+        Refused { why } => why
+        std.sys.IoError { .. } => "Windows does not let it write to $temp."
+    }
+    let _ = try { std.sys.Fs.remove_tree(dir)?; true } catch { _ => false }
+    if why != "" { fail Refused { why } }
+}
+
+/// `better-mic-` and a number: nothing else in the folder for temporary files is touched.
+priv fn is_ours(name: str) -> bool {
+    let rest = std.text.strip_prefix(name, FOLDER) catch { _ => return false }
+    if rest == "" { return false }
+    for b in std.bytes.of_str(rest) { if b < 48 || b > 57 { return false } }
+    true
 }

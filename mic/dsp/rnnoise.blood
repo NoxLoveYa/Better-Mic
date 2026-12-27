@@ -38,7 +38,7 @@ pub struct Rnnoise {
     priv curve: Vec<f32>
 }
 
-pub fn Rnnoise.new() -> Rnnoise needs { Data } {
+pub fn Rnnoise.new() -> Rnnoise {
     let window = Vec.filled<f32>(2 * FRAME, 0.0)
     let sum: f32 = 0.0
     for i in 0..FRAME {

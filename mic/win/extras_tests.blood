@@ -6,11 +6,47 @@ test "the card and the build that fits it" {
     assert build_for("6.1") is .None && build_for("") is .None && gpu_in("no devices were found") is .None
 }
 
-test "what the script says" {
-    assert said("PROGRESS 5 10") is .Now { stage: .Fetching { done: 5, total: 10 } }
-    assert said("STAGE verify") is .Now { stage: .Checking }
-    assert said("ERROR no such host") is .Wrong { why: "no such host" }
-    assert said("else") is .Nothing
+test "only an address with https is taken apart" {
+    assert parts_of("https://a.example/b/c.zip") == .Some(("a.example", "/b/c.zip"))
+    assert parts_of("http://a.example/b") is .None && parts_of("https:///b") is .None && parts_of("https://a.example") is .None
+}
+
+test "nothing is unpacked or removed outside its folder" {
+    assert is_plain("setup.exe") && !is_plain("..") && !is_plain("../a") && !is_plain("a\\b") && !is_plain("c:a") && !is_plain("")
+    assert is_ours("better-mic-123") && !is_ours("better-mic-") && !is_ours("better-mic-setup-1") && !is_ours("other-1")
+}
+
+test "Windows says who signed a program, and refuses one that was changed" {
+    provide { std.sys.Host, std.Unsafe } { provide { Win } {
+        let root = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+        let temp = std.sys.Env.var_non_empty("TEMP") ?? "."
+        // Signed within the file, unlike most programs of Windows.
+        let real = "$root\\explorer.exe"
+        let held = try { hold_still(real)? } catch { _ => 0 }
+        assert held != 0
+        let who = signer(real, held) ?? ""
+        let _ = Win.close(held)
+        assert std.text.contains(who, "Microsoft")
+        let copy = "$temp\\better-mic-test-${std.perf.now_ns()}.exe"
+        let good = try {
+            let bytes = std.sys.Fs.read(real)?
+            bytes[bytes.len() / 2] = bytes[bytes.len() / 2] ^ 1
+            let f = NewFile.make(copy)?
+            let went = try { f.put(bytes[0..])?; true } catch { _ => false }
+            // It is not written over, and nobody else writes to it.
+            let twice = try { NewFile.make(copy)?.close(); true } catch { _ => false }
+            f.close()
+            went && !twice
+        } catch { _ => false }
+        assert good
+        let other = try { hold_still(copy)? } catch { _ => 0 }
+        assert other != 0
+        let nobody = signer(copy, other) is .None
+        let kept = try { std.sys.Fs.remove(copy)?; false } catch { _ => true }
+        let _ = Win.close(other)
+        let _ = try { std.sys.Fs.remove(copy)?; true } catch { _ => false }
+        assert nobody && kept
+    } }
 }
 
 test "a program is run, read and ended" {
@@ -23,15 +59,16 @@ test "a program is run, read and ended" {
     } }
 }
 
-/// `MIC_TEST_FETCH`: fetches the driver of the cable and checks who signed it. It does not install it.
-test "the cable is fetched and checked" {
+/// `MIC_TEST_FETCH=cable` fetches the driver of the cable and checks who signed it, `nvidia` the 700 MB of NVIDIA. It installs
+/// nothing.
+test "what is fetched is checked" {
     provide { std.sys.Host, std.Unsafe } { provide { Win } {
         let root = std.sys.Env.var_non_empty("SystemRoot") ?? ""
-        if std.sys.Env.var_non_empty("MIC_TEST_FETCH") is .None { return }
-        assert gpu(root) is .Some(_)
+        let .Some(what) = std.sys.Env.var_non_empty("MIC_TEST_FETCH") else { return }
+        let build = if what == "nvidia" { (gpu(root) ?? Gpu { name: "", build: "" }).build.clone() } else { "" }
         let stages: Vec<Stage> = []
         let why = ""
-        try { install(root, .Cable, "", true, { s => { stages.push(s) } })? } catch { Refused { why: w } => { why = w } }
+        try { install(std.sys.Env.var_non_empty("TEMP") ?? ".", if what == "nvidia" { .Nvidia } else { .Cable }, build, true, { s => { stages.push(s) } })? } catch { Refused { why: w } => { why = w } }
         assert why == ""
         assert stages.len() > 2 && stages[stages.len() - 1] == .Checking
     } }

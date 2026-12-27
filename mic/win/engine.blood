@@ -116,7 +116,7 @@ priv fn Work.share(w: Work) -> Work {
     Work { desk: w.desk.share(), orders: w.orders.share(), news: w.news.share(), mute: w.mute.share(), tune: w.tune.share(), voice: w.voice.share(), wake: w.wake, wake_loader: w.wake_loader }
 }
 
-priv fn beside(move w: Work, name: str) -> Option<std.sys.Thread<()>> needs { Win, Call, mic.dsp.Data, std.sys.Env, std.sys.Fs, std.sys.Threads } {
+priv fn beside(move w: Work, name: str) -> Option<std.sys.Thread<()>> needs { Win, Call, std.sys.Env, std.sys.Fs, std.sys.Threads } {
     match std.sys.Thread.spawn(move w, std.sys.Thread.Options { name: .Some(name.clone()) }, { move w => if w.loading { load(move w) } else { engine(move w) } }) {
         .Ok(t) => .Some(move t)
         .Err(e) => {
@@ -128,7 +128,7 @@ priv fn beside(move w: Work, name: str) -> Option<std.sys.Thread<()>> needs { Wi
 }
 
 /// Makes an engine that waits for `Engine.start`.
-pub fn Engine.open() -> Engine needs { Win, Call, mic.dsp.Data, std.sys.Env, std.sys.Fs, std.sys.Threads } {
+pub fn Engine.open() -> Engine needs { Win, Call, std.sys.Env, std.sys.Fs, std.sys.Threads } {
     let w = Work {
         desk: std.sync.Shared.new_mutex<Desk>(Desk {})
         orders: std.sync.Shared.new_mutex<Orders>(Orders {})
@@ -337,7 +337,7 @@ fn State.begin(mut s: State, rate: u32) {
 }
 
 /// No sound any more: the effects of NVIDIA go back, and with them their memory on the GPU.
-fn State.end(mut s: State, w: Work, move run: Run) needs { Win, Call, mic.dsp.Data } {
+fn State.end(mut s: State, w: Work, move run: Run) needs { Win, Call } {
     s.chain.apply([])
     s.cleaner = .Own
     w.voice.with { a => a.store(0, .Relaxed) }
@@ -493,7 +493,7 @@ priv fn louder(voice: std.sync.Shared<std.sync.Atomic<u32>>, x: [f32]) {
     }
 }
 
-priv fn engine(move w: Work) needs { Win, Call, mic.dsp.Data, std.sys.Threads } {
+priv fn engine(move w: Work) needs { Win, Call, std.sys.Threads } {
     let com = Win.com_start(0, MULTITHREADED) >= 0
     let finder = finder() catch { _ => 0 }
     let s = State { chain: mic.dsp.Chain.new(), frame: Vec.filled(mic.dsp.FRAME, 0.0), quiet: Vec.filled(mic.dsp.FRAME, 0.0) }

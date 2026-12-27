@@ -2,7 +2,7 @@ namespace mic.dsp
 
 /// How much a chain of one filter changes a steady tone, after two seconds; or a square wave, whose samples all have
 /// the same level.
-priv fn change(f: Filter, hz: f32, level: f32, square: bool) -> f32 needs { Data, mic.win.Win, mic.win.Call } {
+priv fn change(f: Filter, hz: f32, level: f32, square: bool) -> f32 needs { mic.win.Win, mic.win.Call } {
     let c = Chain.new()
     c.apply([f.clone()])
     let before: f32 = 0.0
@@ -24,7 +24,7 @@ priv fn change(f: Filter, hz: f32, level: f32, square: bool) -> f32 needs { Data
 }
 
 test "the lines show what the filters do" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         for kind in [Kind.Gain, .Limiter, .Compressor, .Upward, .Expander] {
             let f = Filter.new(kind, "a")
             if kind == .Gain { f.set("gain", .Number { n: 6.0 }) } else { f.set("output_gain", .Number { n: 3.0 }) }
@@ -40,7 +40,7 @@ test "the lines show what the filters do" {
 }
 
 test "the tones are those of the filters" {
-    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+    provide { std.Unsafe } { provide { mic.win.Win, mic.win.Call } {
         let eq = Filter.new(.Eq, "a")
         eq.set("low", .Number { n: 6.0 })
         eq.set("mid", .Number { n: -12.0 })

@@ -145,7 +145,7 @@ priv fn look_side(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
             }
             if look.effect == .Paint {
                 v.col("fills", ui.Box { gap: 6.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                    for r in 0..2 { v.row_at("fills", r, ui.Box { gap: 6.0 }) { mut v => for i in 2 * r..2 * r + 2 { buk.button(k, mut v, "fill$i", buk.Button { text: FILLS[i].clone(), small: true }, .Fill { i: i.to_i64() }) } } }
+                    for r in 0..3 { v.row_at("fills", r, ui.Box { gap: 6.0 }) { mut v => for i in 2 * r..std.num.min(2 * r + 2, FILLS.len()) { buk.button(k, mut v, "fill$i", buk.Button { text: FILLS[i].clone(), small: true }, .Fill { i: i.to_i64() }) } } }
                 }
             }
         }

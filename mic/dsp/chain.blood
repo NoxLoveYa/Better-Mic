@@ -24,7 +24,7 @@ pub struct Chain {
 
 pub fn Chain.new() -> Chain { Chain {} }
 
-priv fn Slot.new(f: Filter) -> Slot needs { Data } {
+priv fn Slot.new(f: Filter) -> Slot {
     let s = Slot { id: f.id.clone(), kind: f.kind, on: f.on, level: Level.new(f.kind), eq: Eq3.new(), line: [], hum: [], noise: [] }
     match f.kind {
         .Delay => s.line.push(Line.new())
@@ -36,7 +36,7 @@ priv fn Slot.new(f: Filter) -> Slot needs { Data } {
 }
 
 /// Takes the filters over. One that was there before with the same id goes on where it was.
-pub fn Chain.apply(mut c: Chain, filters: [Filter]) needs { Data, mic.win.Win, mic.win.Call } {
+pub fn Chain.apply(mut c: Chain, filters: [Filter]) needs { mic.win.Win, mic.win.Call } {
     let old = std.mem.take(mut c.slots)
     for f in filters {
         let found = old.find_index { s => s.id == f.id && s.kind == f.kind }

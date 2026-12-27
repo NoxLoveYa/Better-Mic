@@ -1,0 +1,28 @@
+/// `embed <file> <to.blood> <namespace> <NAME>` writes a file as a constant of Base64 lines. `mic.dsp.bytes_of` gives its bytes
+/// back.
+namespace embed
+
+priv fn work(a: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = std.enc.base64_str(std.sys.Fs.read(a[0])?[0..], .Standard)
+    let chars = std.bytes.of_str(all)
+    let lines = (chars.len() + 115) / 116
+    let out = "/// `${std.text.replace(a[0], "\\", "/")}`, written by `tools/embed`: do not change it here.\nnamespace ${a[2]}\n\nconst ${a[3]}: [str; $lines] = [\n"
+    for i in 0..lines { out.push("    \"${std.text.from_utf8_lossy(chars[i * 116..std.num.min((i + 1) * 116, chars.len())])}\"\n") }
+    out.push("]\n")
+    std.sys.Fs.write(a[1], std.bytes.of_str(out))?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        if a.len() != 4 {
+            std.sys.Stdio.eprintln("embed <file> <to.blood> <namespace> <NAME>")
+            return 2
+        }
+        try { work(a[0..])? } catch { _ => {
+            std.sys.Stdio.eprintln("could not read or write a file")
+            return 1
+        } }
+    }
+    0
+}

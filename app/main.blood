@@ -19,30 +19,28 @@ priv fn old_one_runs() -> bool needs { mic.win.Win } {
     true
 }
 
-shareable extern service Own {
-    fn icons(mut to: [u8]) -> u64 = "app_icons"
-}
-
 /// Where this run keeps its files, and what Windows knows it by.
 struct Home {
     places: mic.save.Places
     id: str
     /// The entry in the start of Windows; none when this run must leave it alone.
     entry: Option<buk.desktop.Autostart> = .None
-    /// The folder of Windows.
+    /// The folder of Windows, and the one for temporary files.
     root: str
+    temp: str
 }
 
 /// With BETTER_MIC_HOME set to a folder, Better Mic keeps its files there, runs beside another one and leaves the start
 /// of Windows alone: for tests, and to try a version out.
 fn home() -> Option<Home> needs { std.sys.Env, buk.desktop.Sys } {
     let root = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+    let temp = std.sys.Env.var_non_empty("TEMP") ?? "$root\\Temp"
     if std.sys.Env.var_non_empty("BETTER_MIC_HOME") is .Some(folder) {
-        return .Some(Home { places: mic.save.Places { folder: folder.clone(), old: "" }, id: "${mic.save.APP}.trial", root })
+        return .Some(Home { places: mic.save.Places { folder: folder.clone(), old: "" }, id: "${mic.save.APP}.trial", root, temp })
     }
     let .Some(places) = mic.save.places() else { return .None }
     let entry: Option<buk.desktop.Autostart> = try { .Some(buk.desktop.Autostart.new(NAME, buk.desktop.current_exe()?, [AT_LOGIN])?) } catch { _ => .None }
-    .Some(Home { places, id: mic.save.APP, entry, root })
+    .Some(Home { places, id: mic.save.APP, entry, root, temp })
 }
 
 /// The settings and presets as they were left.
@@ -79,7 +77,7 @@ fn carry_out(mut s: State, mut k: buk.Kit<Do>, h: Home, e: mic.win.Engine, l: mi
                 try { entry.set_enabled(on)? } catch { _ => k.error("Windows did not take the change.") }
                 s.autostart = .Some(entry.is_enabled() ?? false)
             }
-            .Fetch { what } => f.start(h.root, what, if s.gpu is .Some(g) { g.build.clone() } else { "" })
+            .Fetch { what } => f.start(h.temp, what, if s.gpu is .Some(g) { g.build.clone() } else { "" })
             .Open { what } => {
                 let there = if what == "presets" {
                     std.sys.Fs.make_dir_all("${h.places.folder}\\presets") ?? ()
@@ -124,7 +122,7 @@ priv fn show(mut w: ui.Window) needs { ui.WindowHost, buk.desktop.Sys } {
 
 priv fn begin(mut s: State, mut k: buk.Kit<Do>, mut _w: ui.Window) { k.asks_close = s.saved.close_to_tray }
 
-fn run(h: Home, at_login: bool) -> bool needs { std.sys.Host, std.sys.Threads, ui.WindowHost, buk.Host, buk.Frame, buk.desktop.Sys, mic.win.Win, mic.win.Call, mic.dsp.Data, Own } fails { buk.desktop.Error, std.sys.IoError } {
+fn run(h: Home, at_login: bool) -> bool needs { std.sys.Host, std.sys.Threads, ui.WindowHost, buk.Host, buk.Frame, buk.desktop.Sys, mic.win.Win, mic.win.Call } fails { buk.desktop.Error, std.sys.IoError } {
     let guard = match move buk.desktop.acquire_with_signal(h.id)? {
         .Some(guard) => move guard
         // The running one comes to the front.
@@ -152,9 +150,7 @@ fn run(h: Home, at_login: bool) -> bool needs { std.sys.Host, std.sys.Threads, u
         s.tries = 10
     }
 
-    let none: Vec<u8> = []
-    let bytes = Vec.filled<u8>(Own.icons(mut none), 0)
-    let _ = Own.icons(mut bytes)
+    let bytes = mic.dsp.bytes_of(ICONS[0..])
     let fonts: Vec<str> = try { [buk.font_file("better-mic-icons.ttf", bytes)?] } catch { _ => [] }
 
     let tray = buk.desktop.Tray.open(.Resource { id: 1 }, s.tray())?
@@ -259,7 +255,7 @@ priv fn turn(mut s: State, mut k: buk.Kit<Do>, mut c: Clock, h: Home, e: mic.win
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, buk.Host, buk.Frame, buk.desktop.Sys, std.Unsafe } {
-        provide { mic.win.Win, mic.win.Call, mic.dsp.Data, Own } {
+        provide { mic.win.Win, mic.win.Call } {
             let at_login = false
             for a in std.os.args() { if a == AT_LOGIN { at_login = true } }
             let .Some(h) = home() else { return 1 }

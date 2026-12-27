@@ -37,6 +37,8 @@ try {
     New-Item -ItemType Directory -Force "$PSScriptRoot\out\stage" | Out-Null
     & "$kit\tools\release.ps1" app.main out\stage\better-mic.exe -Blood $Blood
     if ($Sign) { & $Sign "$PSScriptRoot\out\stage\better-mic.exe" }
+    # RNNoise and the font have to come with their licences.
+    Copy-Item "$PSScriptRoot\setup\Licences.txt" "$PSScriptRoot\out\stage"
     if (-not $NoSetup) {
         & "$kit\installer\build.ps1" -App setup\app.iss -Script setup\setup.iss -Stage out\stage -Out out\setup -Version $version -Blood $Blood -Sign $Sign
     }

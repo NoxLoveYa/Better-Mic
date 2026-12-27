@@ -1,0 +1,179 @@
+/// Fetching a file, asking Windows who signed it, and starting it with administrator rights.
+namespace mic.win
+
+/// Puts a number into a block of memory that is laid out as C does.
+priv fn put(at: u64, value: u64, bytes: u64) needs { Win } {
+    let raw: [u8; 8] = [0; 8]
+    for i in 0..bytes { raw[i] = ((value >> (8 * i)) & 255).to_u8() }
+    Win.write_u8(at, raw[0..bytes], bytes)
+}
+
+/// A copy of `units` that stays where it is. To be freed.
+priv fn keep(units: [u16]) -> u64 needs { Win } {
+    let at = Win.alloc(0x40, units.len * 2)
+    Win.write_u16(at, units, units.len * 2)
+    at
+}
+
+priv fn failed(code: u32) -> Refused needs { Win } {
+    // What goes wrong between here and the server, in the words WinHTTP has no text for.
+    let known = match code {
+        12002 | 12030 | 12152 => "The server does not answer."
+        12007 => "The server was not found. Is this PC online?"
+        12175 | 12157 => "There is no secure connection to the server."
+        _ => ""
+    }
+    Refused { why: if known != "" { known } else { why(code.to_i32()) } }
+}
+
+/// The server and the rest of an address: only `https://` is taken.
+priv fn parts_of(url: str) -> Option<(str, str)> {
+    let rest = std.text.strip_prefix(url, "https://") catch { _ => return .None }
+    let all = std.bytes.of_str(rest)
+    for i in 0..all.len() {
+        if all[i] == 47 && i > 0 { return .Some((std.text.from_utf8_lossy(all[0..i]), std.text.from_utf8_lossy(all[i..]))) }
+    }
+    .None
+}
+
+/// Fetches `url` into a file. `told` hears how much is here and how much there will be, 0 when the server does not say.
+fn fetch(url: str, to: NewFile, told: (u64, u64) -> ()) needs { Win } fails { Refused } {
+    let .Some((server, rest)) = parts_of(url) else { fail Refused { why: "Not an address: $url" } }
+    // 4: with the proxy Windows uses.
+    let agent = wide("Better Mic")
+    let session = Win.http_open(agent[0..], 4, 0, 0, 0)
+    if session == 0 { fail failed(Win.last_error()) }
+    defer { let _ = Win.http_close(session) }
+    let name = wide(server)
+    let line = Win.http_connect(session, name[0..], 443, 0)
+    if line == 0 { fail failed(Win.last_error()) }
+    defer { let _ = Win.http_close(line) }
+    let get = wide("GET")
+    let path = wide(rest)
+    let ask = Win.http_request(line, get[0..], path[0..], 0, 0, 0, 0x0080_0000)
+    if ask == 0 { fail failed(Win.last_error()) }
+    defer { let _ = Win.http_close(ask) }
+    if Win.http_send(ask, 0, 0, 0, 0, 0, 0) == 0 || Win.http_answer(ask, 0) == 0 { fail failed(Win.last_error()) }
+    let status = number_of(ask, 19)
+    if status != 200 { fail Refused { why: "The server answers with $status." } }
+    let total = number_of(ask, 5).to_u64()
+    let piece = Vec.filled<u8>(PIECE, 0)
+    let done: u64 = 0
+    while true {
+        let n: u32 = 0
+        if Win.http_read(ask, mut piece[0..], PIECE.to_u32(), mut n) == 0 { fail failed(Win.last_error()) }
+        if n == 0 { break }
+        to.put(piece[0..n.to_u64()])?
+        done += n.to_u64()
+        told(done, total)
+    }
+    if total > 0 && done != total { fail Refused { why: "The download broke off." } }
+}
+
+/// A number among the headers of an answer; 0 when it is not there.
+priv fn number_of(ask: u64, header: u32) -> u32 needs { Win } {
+    let value: u32 = 0
+    let size: u32 = 4
+    if Win.http_number(ask, header | 0x2000_0000, 0, mut value, mut size, 0) == 0 { 0 } else { value }
+}
+
+/// A file being written that nobody else can write to, delete or put another in its place.
+linear struct NewFile { handle: u64, mem: u64 }
+
+const PIECE: u64 = 1 << 18
+
+fn NewFile.make(path: str) -> NewFile needs { Win } fails { Refused } {
+    let name = wide(path)
+    // Writing, others may read; only when there is no such file yet.
+    let handle = Win.open_file(name[0..], 0x4000_0000, 1, 0, 1, 0x80, 0)
+    if handle == 0xffff_ffff_ffff_ffff { fail Refused { why: why(Win.last_error().to_i32()) } }
+    NewFile { handle, mem: Win.alloc(0x40, PIECE + 8) }
+}
+
+fn NewFile.put(f: NewFile, bytes: [u8]) needs { Win } fails { Refused } {
+    let at: u64 = 0
+    while at < bytes.len {
+        let n = std.num.min(PIECE, bytes.len - at)
+        Win.write_u8(f.mem, bytes[at..at + n], n)
+        if Win.write_file(f.handle, f.mem, n.to_u32(), f.mem + PIECE, 0) == 0 { fail Refused { why: why(Win.last_error().to_i32()) } }
+        at += n
+    }
+}
+
+fn NewFile.close(move f: NewFile) needs { Win } {
+    let NewFile { handle, mem } = move f
+    let _ = Win.close(handle)
+    let _ = Win.free(mem)
+}
+
+/// Opens a file so that until `Win.close` everybody may read it and nobody may change, move or delete it.
+fn hold_still(path: str) -> u64 needs { Win } fails { Refused } {
+    let name = wide(path)
+    let handle = Win.open_file(name[0..], 0x8000_0000, 1, 0, 3, 0x80, 0)
+    if handle == 0xffff_ffff_ffff_ffff { fail Refused { why: why(Win.last_error().to_i32()) } }
+    handle
+}
+
+/// Whom Windows finds to have signed the program, as the subject of the certificate. None when it is not signed, was changed
+/// since, or Windows does not trust the signature.
+fn signer(path: str, file: u64) -> Option<str> needs { Win } {
+    let name = keep(wide(path)[0..])
+    let what = Win.alloc(0x40, 32)
+    put(what, 32, 4)
+    put(what + 8, name, 8)
+    put(what + 16, file, 8)
+    let data = Win.alloc(0x40, 88)
+    put(data, 88, 4)
+    // No window of its own, a file, and what it found is kept until it is asked to let go.
+    put(data + 24, 2, 4)
+    put(data + 32, 1, 4)
+    put(data + 40, what, 8)
+    put(data + 48, 1, 4)
+    let how = guid(0x00aac56b, 0xcd44, 0x11d0, 0x8cc200c04fc295ee)
+    let trusted = Win.trust(0xffff_ffff_ffff_ffff, how[0..], data) == 0
+    let found: Option<str> = .None
+    let state: [u64; 1] = [0]
+    Win.read_u64(mut state[0..], data + 56, 8)
+    if trusted && state[0] != 0 {
+        let facts = Win.trust_facts(state[0])
+        let who = if facts != 0 { Win.trust_signer(facts, 0, 0, 0) } else { 0 }
+        let link = if who != 0 { Win.trust_link(who, 0) } else { 0 }
+        if link != 0 {
+            let certificate: [u64; 1] = [0]
+            Win.read_u64(mut certificate[0..], link + 8, 8)
+            // 2: the whole subject, 3: written as "CN=..., O=...".
+            let form: u32 = 3
+            let text = Vec.filled<u16>(1024, 0)
+            if Win.name_in(certificate[0], 2, 0, mut form, mut text[0..], 1024) > 1 { found = .Some(narrow(text)) }
+        }
+    }
+    put(data + 48, 2, 4)
+    let _ = Win.trust(0xffff_ffff_ffff_ffff, how[0..], data)
+    for at in [name, what, data] { let _ = Win.free(at) }
+    found
+}
+
+/// Starts a program with administrator rights, which Windows asks the user about, and waits for its end.
+fn run_as_admin(path: str, folder: str) needs { Win } fails { Refused } {
+    let (verb, file, dir) = (keep(wide("runas")[0..]), keep(wide(path)[0..]), keep(wide(folder)[0..]))
+    let ask = Win.alloc(0x40, 112)
+    put(ask, 112, 4)
+    // It gives the process back, and does not end before everything about the start is done.
+    put(ask + 4, 0x140, 4)
+    put(ask + 16, verb, 8)
+    put(ask + 24, file, 8)
+    put(ask + 40, dir, 8)
+    put(ask + 48, 1, 4)
+    let com = Win.com_start(0, 2) >= 0
+    let good = Win.open_as(ask) != 0
+    let code = Win.last_error()
+    let process: [u64; 1] = [0]
+    Win.read_u64(mut process[0..], ask + 104, 8)
+    if com { Win.com_end() }
+    for at in [verb, file, dir, ask] { let _ = Win.free(at) }
+    if !good { fail Refused { why: why(code.to_i32()) } }
+    if process[0] != 0 {
+        let _ = Win.wait(process[0], 0xffff_ffff)
+        let _ = Win.close(process[0])
+    }
+}

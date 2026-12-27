@@ -1,9 +1,12 @@
 /// The network of RNNoise: a dense layer, three gated recurrent layers and two outputs, with 8 bit weights.
 namespace mic.dsp
 
-/// The weights that come with the program.
-pub shareable extern service Data {
-    priv fn weights(mut to: [u8]) -> u64 = "mic_weights"
+/// The bytes of a file that `tools/embed` wrote as Blood.
+pub fn bytes_of(lines: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    // Each line but the last holds whole groups of four, so each can be read by itself.
+    for line in lines { for b in std.enc.base64_decode_vec(std.bytes.of_str(line), .Standard) catch { _ => [] } { out.push(b) } }
+    out
 }
 
 @derive(Copy)
@@ -61,10 +64,9 @@ priv fn Reader.layer(mut r: Reader, gated: bool) -> Layer {
     Layer { inputs, rows, curve, input, again, bias: r.some(parts * rows) }
 }
 
-fn Network.new() -> Network needs { Data } {
-    let size = { let none: Vec<u8> = []; Data.weights(mut none) }
-    let bytes = Vec.filled<u8>(size, 0)
-    let _ = Data.weights(mut bytes)
+fn Network.new() -> Network {
+    let bytes = bytes_of(WEIGHTS[0..])
+    let size = bytes.len()
     let r = Reader { bytes, at: 0 }
     let dense = r.layer(false)
     let voice = r.layer(true)
