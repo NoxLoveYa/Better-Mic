@@ -109,6 +109,7 @@ Snap '4-after'
 $names = (Tree $window | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join ' | '
 Write-Host "the app: $names"
 Check 'the app found the cable without a restart' ($names -match 'CABLE Input')
+Check 'and asks for none' ($names -notmatch 'not there yet')
 
 # The stand-in for a microphone.
 $hifi = "$env:RUNNER_TEMP\hifi"
