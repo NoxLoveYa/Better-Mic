@@ -199,10 +199,11 @@ fn other_end(name: str) -> str { if is_cable(name) { std.text.replace(std.text.r
 
 /// What it stopped without and starts again with; "" when all is there.
 fn State.waits_for(s: State) -> str {
-    if !s.wanted || !s.looked || s.from == "" { return "" }
+    if !s.wanted || !s.looked { return "" }
     if s.saved.input != "" && find(s.devices.inputs, s.saved.input) is .None { return "the microphone" }
     if s.saved.output != "" && find(s.devices.outputs, s.saved.output) is .None { return "the output" }
     if s.microphone() is .None { return "a microphone" }
+    if s.target() is .None { return "the virtual cable" }
     ""
 }
 
@@ -226,7 +227,8 @@ fn State.start(mut s: State, mut k: buk.Kit<Do>) {
         s.keep()
         return
     } }
-    if s.tries > 0 { return }
+    // At a login, or after one that found too little: it is waited for.
+    if s.saved.on { return }
     s.wanted = false
     s.place = VOICE
     k.error(if from is .None { "There is no microphone. Plug one in." } else { "Install the virtual cable first, or choose where your voice goes." })
@@ -454,7 +456,9 @@ fn State.preset(s: State, name: str) -> Option<Preset> {
 fn State.preset_changed(s: State) -> bool { if s.preset(s.saved.preset) is .Some(p) { !mic.dsp.same(p.chain, s.saved.chain) } else { false } }
 
 fn State.put_preset(mut s: State, name: str, chain: [mic.dsp.Filter]) {
-    s.drop_preset(name)
+    // Its file is written over, not deleted first: when that fails, the old one is still there.
+    let old = std.mem.take(mut s.presets)
+    for p in old { if std.text.lower(p.name) != std.text.lower(name) { s.presets.push(p.clone()) } }
     s.presets.push(Preset { name: name.clone(), chain: chain.to_vec() })
     s.presets.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
     s.asks.push(.KeepPreset { name: name.clone(), chain: chain.to_vec() })

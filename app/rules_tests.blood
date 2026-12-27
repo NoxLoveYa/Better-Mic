@@ -1,0 +1,337 @@
+/// What the state does with what the user and the PC do. No device is needed: what would happen to one stands in `asks`.
+namespace app
+
+priv fn asked(mut s: State) -> Vec<Ask> { std.mem.take(mut s.asks) }
+
+priv fn news(move run: mic.win.Run) -> mic.win.News { mic.win.News { run: move run } }
+
+/// The engine did what it was asked for.
+priv fn runs(mut x: buk.Studio<State, Do>, at: u64) needs { ui.WindowHost } {
+    x.s.hears(mut x.k, news(.On), at)
+    x.changed()
+}
+
+/// Everything there, nothing running.
+priv fn fresh() -> State {
+    let s = spoken()
+    s.news.run = .Off
+    s.wanted = false
+    s.from = ""
+    s.to = ""
+    s
+}
+
+priv fn studio(move s: State) -> buk.Studio<State, Do> needs { std.sys.Host, buk.Host, ui.WindowHost } fails { std.sys.IoError } {
+    let x = buk.Studio.open(1040.0, 760.0, move s, draw, true, false)?
+    x.changed()
+    move x
+}
+
+test "start takes the microphone and the cable, stop ends it" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let x = studio(fresh())?
+        x.click_on("Start")
+        assert asked(mut x.s) == [.Start { from: "m", to: "c" }, .Chain { c: x.s.saved.chain.clone() }]
+        assert x.s.news.run == .Starting && x.s.saved.on
+        runs(mut x, 100)
+        assert x.there("Your voice is live")
+        x.click_on("Mute")
+        assert asked(mut x.s) == [.Mute { on: true }]
+        assert x.there("You are muted")
+        x.click_on("Listen")
+        assert asked(mut x.s) == [.Listen { on: true }]
+        x.click_on("Stop")
+        assert asked(mut x.s) == [.Stop]
+        assert !x.s.saved.on && !x.s.listens && x.s.muted
+        x.close()
+    }
+}
+
+test "without a cable it says so and does not use the speakers" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let s = fresh()
+        s.devices.outputs = [mic.win.Device { id: "s", name: "Speakers (Realtek Audio)" }]
+        let x = studio(move s)?
+        x.click_on("Start")
+        assert asked(mut x.s).len() == 0
+        assert !x.s.wanted
+        assert x.there("Install the virtual cable first, or choose where your voice goes.")
+        x.close()
+    }
+}
+
+test "the end of the cable is never the microphone by itself" {
+    let s = fresh()
+    s.devices.default_in = "e"
+    assert (s.microphone() is .Some(d)) && d.id == "m"
+    s.saved.input = "e"
+    assert (s.microphone() is .Some(d)) && d.id == "e"
+}
+
+test "a microphone that is pulled out is waited for" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let s = fresh()
+        s.saved.input = "m"
+        let x = studio(move s)?
+        x.click_on("Start")
+        runs(mut x, 100)
+        let _ = asked(mut x.s)
+        let all = x.s.devices.clone()
+        let less = all.clone()
+        let _ = less.inputs.remove(0) ?? mic.win.Device { id: "", name: "" }
+        x.s.finds(mut x.k, less)
+        x.s.hears(mut x.k, news(.Failed { why: "The microphone is gone." }), 200)
+        x.changed()
+        // The webcam does not take its place.
+        assert asked(mut x.s).len() == 0
+        assert x.there("Waiting for the microphone")
+        x.s.finds(mut x.k, all)
+        x.changed()
+        assert asked(mut x.s) == [.Start { from: "m", to: "c" }, .Chain { c: x.s.saved.chain.clone() }]
+        x.close()
+    }
+}
+
+test "a failure is not tried again and again" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let x = studio(fresh())?
+        x.click_on("Start")
+        let _ = asked(mut x.s)
+        for i in 0..20 {
+            x.s.hears(mut x.k, news(.Failed { why: "Another app has the cable." }), 100 + i * 1000)
+            let same = x.s.devices.clone()
+            x.s.finds(mut x.k, same)
+        }
+        x.changed()
+        assert asked(mut x.s).len() == 0
+        assert x.there("Another app has the cable.")
+        x.click_on("Try again")
+        assert asked(mut x.s).len() == 2
+        x.close()
+    }
+}
+
+test "at a login it is tried until the devices are there" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let s = fresh()
+        let all = s.devices.clone()
+        s.devices = mic.win.Devices {}
+        s.looked = false
+        s.wanted = true
+        s.saved.on = true
+        s.tries = 10
+        let x = studio(move s)?
+        let t: u64 = 0
+        while t < 60000 {
+            x.s.finds(mut x.k, mic.win.Devices {})
+            x.s.hears(mut x.k, news(.Off), t)
+            t += 500
+        }
+        x.changed()
+        assert asked(mut x.s).len() == 0
+        assert x.there("Waiting for a microphone")
+        x.s.finds(mut x.k, all)
+        assert asked(mut x.s).len() == 2
+        x.close()
+    }
+}
+
+test "a slider is one step back, a double click its first number" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let x = studio(spoken())?
+        x.click_on("Filters")
+        x.click_on("2. Gain, +9.9 dB")
+        let at = x.s.saved.chain[1].number("gain", 0.0)
+        x.s.saved.chain[1].set("gain", .Number { n: at })
+        for i in 0..5 { x.s.asks = []; update(mut x.s, mut x.k, .Slide { id: "first-1", key: "gain", to: i.to_f32(), done: i == 4 }) }
+        assert x.s.saved.chain[1].number("gain", 0.0) == 4.0
+        assert asked(mut x.s).len() == 1
+        assert x.s.past_chains.len() == 1
+        x.changed()
+        x.ctrl(.Char { ch: 'z' })
+        assert x.s.saved.chain[1].number("gain", 0.0) == at
+        update(mut x.s, mut x.k, .Back { id: "first-1", key: "gain" })
+        assert x.s.saved.chain[1].number("gain", 5.0) == 0.0
+        x.close()
+    }
+}
+
+test "filters are switched, dragged, added, copied and removed" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let x = studio(spoken())?
+        x.click_on("Filters")
+        x.click_on("Gain is on")
+        assert !x.s.saved.chain[1].on
+        assert asked(mut x.s).len() == 1
+        x.changed()
+        let g = x.at("2. Gain, off")
+        let (gx, gy) = (g.x + 22.0, g.y + g.h / 2.0)
+        x.drag((gx, gy), (gx, gy + 2.0 * ROW))
+        assert x.s.saved.chain[3].kind == .Gain && x.s.drag is .None
+        x.s.add(.Gate)
+        // The limiter stays the last.
+        assert x.s.saved.chain[5].kind == .Gate && x.s.saved.chain[6].kind == .Limiter
+        x.s.row(mut x.k, 5, ROW_COPY)
+        assert x.s.saved.chain.len() == 8 && x.s.saved.chain[5].id != x.s.saved.chain[6].id
+        x.changed()
+        x.key(.Delete)
+        while x.s.past_chains.len() > 0 { update(mut x.s, mut x.k, .Undo) }
+        assert mic.dsp.same(x.s.saved.chain, spoken().saved.chain)
+        x.close()
+    }
+}
+
+test "presets are saved, written over, brought back and deleted" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let x = studio(spoken())?
+        x.click_on("Filters")
+        let was = x.s.saved.chain.clone()
+        update(mut x.s, mut x.k, .Slide { id: "first-1", key: "gain", to: 3.0, done: true })
+        assert x.s.preset_changed()
+        x.s.asks = []
+        x.changed()
+        x.ctrl(.Char { ch: 's' })
+        let now = x.s.saved.chain.clone()
+        assert asked(mut x.s) == [.KeepPreset { name: "First", chain: now.clone() }]
+        assert !x.s.preset_changed()
+        update(mut x.s, mut x.k, .Undo)
+        assert asked(mut x.s) == [.KeepPreset { name: "First", chain: was.clone() }, .Chain { c: now.clone() }]
+        update(mut x.s, mut x.k, .Ask { what: .SaveAs })
+        x.s.name = "../evil"
+        update(mut x.s, mut x.k, .SaveAs)
+        assert x.s.asked == .SaveAs && x.s.name_wrong != "" && x.s.presets.len() == 3
+        x.s.name = " Late night "
+        update(mut x.s, mut x.k, .SaveAs)
+        assert x.s.asked == .Nothing && x.s.saved.preset == "Late night" && x.s.presets.len() == 4
+        x.s.asks = []
+        update(mut x.s, mut x.k, .DropPreset)
+        assert asked(mut x.s) == [.DropPreset { name: "Late night" }]
+        update(mut x.s, mut x.k, .Undo)
+        assert x.s.saved.preset == "Late night" && x.s.presets.len() == 4
+        x.close()
+    }
+}
+
+/// Goes through the tuning with these levels for silence, talk, soft, loud and keys.
+priv fn tunes(mut x: buk.Studio<State, Do>, levels: [f32]) {
+    let t: u64 = 1000
+    let turn: u64 = 1
+    let end: u64 = 200000
+    while x.s.tuning.stage != .Result && t < end {
+        let n = news(.On)
+        n.turn = turn
+        let level = levels[x.s.tuning.part]
+        n.heard = mic.win.Level { peak: level, rms: level - 12.0 }
+        n.filtered = mic.win.Level { peak: level - 1.0, rms: level - 13.0 }
+        x.s.hears(mut x.k, n, t)
+        turn += 1
+        t += 33
+        if x.s.tuning.stage == .Judged && x.s.tuning.verdict != .Good { return }
+    }
+}
+
+test "the tuning keeps others out, sets the filters and saves them" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let x = studio(spoken())?
+        let was = x.s.saved.chain.clone()
+        x.click_on("Tune to my voice")
+        x.click_on("Start")
+        assert (asked(mut x.s)[0]) == .Tune { on: true }
+        tunes(mut x, [-62.0f32, -22.0, -34.0, -8.0, -40.0])
+        assert x.s.tuning.stage == .Result
+        // Nothing is kept until the user says so.
+        assert x.s.saved.chain == was
+        x.changed()
+        x.click_on("Keep it")
+        assert !x.s.tunes() && x.s.place == FILTERS && x.s.saved.preset == "Auto-tuned"
+        assert x.s.saved.chain != was
+        let last = asked(mut x.s)
+        assert last[last.len() - 1] == .Tune { on: false }
+        x.changed()
+        update(mut x.s, mut x.k, .Undo)
+        assert x.s.saved.chain == was
+        x.close()
+    }
+}
+
+test "leaving the tuning puts all back" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let s = fresh()
+        let x = studio(move s)?
+        let was = x.s.saved.chain.clone()
+        update(mut x.s, mut x.k, .Tune { on: true })
+        update(mut x.s, mut x.k, .TuneGo)
+        assert x.s.tuning.started && x.s.wanted
+        tunes(mut x, [-62.0f32, -110.0, -34.0, -8.0, -40.0])
+        // It did not hear a voice: the part has to be done again.
+        assert x.s.tuning.stage == .Judged && x.s.tuning.verdict.fails()
+        x.s.asks = []
+        x.changed()
+        x.key(.Escape)
+        assert !x.s.tunes() && !x.s.wanted && x.s.saved.chain == was
+        assert asked(mut x.s) == [.Stop, .Tune { on: false }]
+        x.close()
+    }
+}
+
+test "nvidia is offered before it is chosen, and taken after it is installed" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let x = studio(spoken())?
+        x.click_on("Filters")
+        x.click_on("NVIDIA")
+        assert x.s.asked == .Nvidia && x.s.saved.chain[0].text("method", "") == "rnnoise"
+        update(mut x.s, mut x.k, .Fetch { what: .Nvidia })
+        update(mut x.s, mut x.k, .Fetch { what: .Nvidia })
+        assert asked(mut x.s) == [.Fetch { what: .Nvidia }]
+        x.s.fetched(mut x.k, "")
+        assert x.s.saved.chain[0].text("method", "") == "nvidia" && x.s.fetching is .None
+        x.close()
+    }
+}
+
+test "lights are painted in one step, on both sides, and undone" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let x = studio(spoken())?
+        x.s.place = LIGHTS
+        for i in 0..mic.light.EFFECTS.len() { if mic.light.EFFECTS[i] == .Paint { update(mut x.s, mut x.k, .Effect { i: i.to_i64() }) } }
+        let was = x.s.saved.look.clone()
+        update(mut x.s, mut x.k, .Brush { colour: 0xFF0000 })
+        update(mut x.s, mut x.k, .Mirror { on: true })
+        x.s.asks = []
+        update(mut x.s, mut x.k, .Stroke { column: 4, row: 2, done: false })
+        update(mut x.s, mut x.k, .Stroke { column: 4, row: 5, done: true })
+        let red: u64 = 0
+        for c in x.s.saved.look.paint { if c == (mic.light.Rgb { r: 255, g: 0, b: 0 }) { red += 1 } }
+        assert red == 8
+        assert x.s.asks.len() >= 1
+        x.changed()
+        x.ctrl(.Char { ch: 'z' })
+        assert x.s.saved.look == was
+        x.ctrl(.Char { ch: 'y' })
+        assert x.s.saved.look != was
+        x.close()
+    }
+}
+
+test "the first steps end when the user says so" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let s = fresh()
+        s.saved.welcomed = false
+        let x = studio(move s)?
+        assert x.there("First steps")
+        x.click_on("Done")
+        assert !x.there("First steps") && x.s.saved.welcomed && x.s.dirty
+        x.close()
+    }
+}
+test "every control has a name" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let x = studio(spoken())?
+        for i in 0..4 {
+            x.s.place = i.to_i64()
+            x.changed()
+            for line in std.text.split(x.heard(), "\n") { assert std.text.trim(line) != "button" }
+        }
+        x.close()
+    }
+}

@@ -13,7 +13,7 @@ fn State.title(s: State) -> str {
 }
 
 fn State.subtitle(s: State) -> str {
-    if s.waits_for() != "" && !s.runs() { return "It goes on by itself when it is plugged in again." }
+    if s.waits_for() != "" && !s.runs() { return if s.waits_for() == "the virtual cable" { "It starts by itself once that is installed." } else { "It starts by itself once that is plugged in." } }
     match s.news.run {
         .On => if s.muted { "Other apps hear nothing." } else { "Other apps hear you through your filters." }
         .Starting => "One moment."

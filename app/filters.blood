@@ -76,6 +76,8 @@ priv fn rows(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
             let done = e.kind is .End || e.kind is .Cancel
             .Some(.App(.Drag { i, by: if e.kind is .Cancel { 0.0 } else { e.dy }, done }))
         }
+        // Without a mouse it is Alt+Up and Alt+Down, or the menu of the row.
+        v.decorative()
         let ink = if f.on { k.t.ink } else { k.t.soft }
         v.col("words", ui.Box { gap: 1.0 }) { mut v =>
             buk.words_cut(mut v, "name", title(f.kind), .Strong, buk.TEXT_BODY, ink)

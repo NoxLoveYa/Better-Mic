@@ -30,7 +30,7 @@ fn tune_screen(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
 }
 
 priv fn intro(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
-    buk.words_wrap(mut v, "text", "You are silent, talk, talk softly, get loud and type. From that Better Mic sets your filters.", .Text, buk.TEXT_SUB, k.t.ink)
+    buk.words_wrap(mut v, "text", "You stay quiet, then talk, talk softly, get loud and type. Better Mic sets your filters from that.", .Text, buk.TEXT_SUB, k.t.ink)
     card(k, mut v, "tips", ui.Box { gap: 14.0, pad: ui.Insets.xy(24.0, 20.0) }) { mut v =>
         tip(k, mut v, "side", own_icon(MIC), "Sit as you always do, and talk into the side of the microphone that is made for it.")
         tip(k, mut v, "ears", own_icon(HEADPHONES), "Wear headphones, so that the microphone does not hear your speakers.")

@@ -73,7 +73,7 @@ priv fn extras(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
                 fact(k, mut v, "wait", "Waits before the output", "${number(s.news.waiting.to_f64(), 0)} ms")
                 fact(k, mut v, "load", "Share of one processor core", "${number(s.news.load.to_f64() * 100.0, 1)}%")
                 fact(k, mut v, "missed", "Gaps in the sound", if s.news.missed == 0 { "None" } else { "${s.news.missed} samples" })
-                fact(k, mut v, "alone", "Screen sharing hears it twice", if s.news.alone { "No" } else { "It can" })
+                fact(k, mut v, "alone", "Echo when you share your screen", if s.news.alone { "Can't happen" } else { "Can happen" })
             }
         }
     }

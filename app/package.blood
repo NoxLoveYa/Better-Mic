@@ -3,9 +3,17 @@ Package {
     name: "app"
     version: "1.0.0"
     entry: "app.main"
+    windows: Windows {
+        // For the file, the window, the taskbar and the tray.
+        icon: "app.ico"
+        product: "Better Mic"
+        description: "Better Mic"
+    }
     ffi: .Some { value: Ffi {
         symbols: ["app_icons"]
         common: Link { c_sources: ["native/icons.c"], c_flags: ["-std=c23"] }
+        // No console window behind the app.
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     } }
     deps: [
         Dep { name: "mic", allow_ffi: true },

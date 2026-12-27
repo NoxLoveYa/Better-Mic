@@ -134,6 +134,7 @@ fn run(h: Home, at_login: bool) -> bool needs { std.sys.Host, std.sys.Threads, u
     if at_login || s.saved.on {
         // Right after a login the devices are not all there yet.
         s.wanted = true
+        s.saved.on = true
         s.tries = 10
     }
 
