@@ -111,7 +111,7 @@ priv fn dialogs(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
             buk.dialog(k, mut v, "nvidia", d) { mut _v => () }
         }
         .StartAgain => {
-            let d: buk.Dialog<Do> = buk.Dialog { title: "Start your PC again", text: "The virtual cable is installed. Windows may only show it after a restart.", main: .Some(("OK", no)) }
+            let d: buk.Dialog<Do> = buk.Dialog { title: "The cable is not there yet", text: "If its installer said it was done, start your PC again. The cable shows up after that.", main: .Some(("OK", no)) }
             buk.dialog(k, mut v, "again", d) { mut _v => () }
         }
     }

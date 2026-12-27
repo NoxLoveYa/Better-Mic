@@ -148,6 +148,8 @@ struct State {
     nvidia: mic.win.NvState = mic.win.NvState {}
     gpu: Option<mic.win.Gpu> = .None
     fetching: Option<(mic.win.Extra, mic.win.Stage)> = .None
+    /// Until when it looks for the cable after its installer has ended; 0 when it does not.
+    cable_by: u64 = 0
     autostart: Option<bool> = .None
 
     presets: Vec<Preset> = []
@@ -737,22 +739,38 @@ fn update(mut s: State, mut k: buk.Kit<Do>, move m: Do) {
     }
 }
 
+/// How long Windows gets to show the cable, in ms. Mostly it is there at once.
+const CABLE_COMES: u64 = 8000
+
 /// An installer has ended; `why` is empty when it went well.
-fn State.fetched(mut s: State, mut k: buk.Kit<Do>, why: str) {
+fn State.fetched(mut s: State, mut k: buk.Kit<Do>, why: str, now: u64) {
     let .Some((what, _)) = s.fetching else { return }
+    if why == "" && what == .Cable {
+        s.cable_by = now + CABLE_COMES
+        return
+    }
     s.fetching = .None
     if why != "" {
         k.error_with(why, "Try again", .Fetch { what })
         return
     }
-    if what == .Cable { s.asked = .StartAgain } else {
-        k.toast("NVIDIA is ready")
-        // The user wanted it: the noise remover uses it now.
-        for i in 0..s.saved.chain.len() { if s.saved.chain[i].kind == .Denoise {
-            let id = s.saved.chain[i].id.clone()
-            s.remember("")
-            s.set(id, "method", .Text { t: "nvidia" })
-            return
-        } }
-    }
+    k.toast("NVIDIA is ready")
+    // The user wanted it: the noise remover uses it now.
+    for i in 0..s.saved.chain.len() { if s.saved.chain[i].kind == .Denoise {
+        let id = s.saved.chain[i].id.clone()
+        s.remember("")
+        s.set(id, "method", .Text { t: "nvidia" })
+        return
+    } }
+}
+
+/// After the installer of the cable: it is there, or Windows needs a restart. The installer does not say whether it did
+/// anything, only the cable does.
+fn State.awaits_cable(mut s: State, mut k: buk.Kit<Do>, now: u64) {
+    if s.cable_by == 0 { return }
+    let there = s.cable() is .Some(_)
+    if !there && now < s.cable_by { return }
+    s.cable_by = 0
+    s.fetching = .None
+    if there { k.toast("The virtual cable is ready") } else { s.asked = .StartAgain }
 }

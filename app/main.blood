@@ -224,8 +224,9 @@ priv fn turn(mut s: State, mut k: buk.Kit<Do>, mut c: Clock, h: Home, e: mic.win
     if end is .Some(why) {
         s.nvidia = mic.win.nvidia()
         w.hurry()
-        s.fetched(mut k, why)
+        s.fetched(mut k, why, now)
     }
+    s.awaits_cable(mut k, now)
     // The user may install NVIDIA's part on their own, and come back.
     if k.shown && now - c.nvidia > 3000 {
         c.nvidia = now
@@ -244,7 +245,7 @@ priv fn turn(mut s: State, mut k: buk.Kit<Do>, mut c: Clock, h: Home, e: mic.win
     }
     k.toast_bottom = if s.tunes() { .None } else { .Some(STRIP + 16.0) }
     let moves = s.runs() || s.tunes() || watches || s.news.run == .Starting
-    k.turn_every = if !k.shown { 0 } else if moves { 33 } else { 250 }
+    k.turn_every = if s.cable_by > 0 { 250 } else if !k.shown { 0 } else if moves { 33 } else { 250 }
 
     // Half a second after the first of many changes, not after each.
     if !s.dirty { c.saved = now } else if now - c.saved > 500 {

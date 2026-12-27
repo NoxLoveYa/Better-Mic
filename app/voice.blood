@@ -189,6 +189,7 @@ fn State.fetches(s: State, what: mic.win.Extra) -> bool { if s.fetching is .Some
 
 /// How far an installation is.
 fn fetch_line(s: State) -> str {
+    if s.cable_by > 0 { return "Looking for the cable" }
     let .Some((_, stage)) = s.fetching else { return "" }
     match stage {
         .Fetching { done, total } => {

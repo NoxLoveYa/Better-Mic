@@ -283,7 +283,7 @@ test "nvidia is offered before it is chosen, and taken after it is installed" {
         update(mut x.s, mut x.k, .Fetch { what: .Nvidia })
         update(mut x.s, mut x.k, .Fetch { what: .Nvidia })
         assert asked(mut x.s) == [.Fetch { what: .Nvidia }]
-        x.s.fetched(mut x.k, "")
+        x.s.fetched(mut x.k, "", 1000)
         assert x.s.saved.chain[0].text("method", "") == "nvidia" && x.s.fetching is .None
         x.close()
     }
@@ -357,5 +357,32 @@ test "the icons in the program are those of the file" {
     provide { std.sys.Host } {
         let real = try { std.sys.Fs.read("app/fonts/icons.ttf")? } catch { _ => [] }
         assert !real.is_empty() && mic.dsp.bytes_of(ICONS[0..]) == real
+    }
+}
+
+test "after the installer of the cable a restart is only asked for when the cable is missing" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let s = fresh()
+        let all = s.devices.clone()
+        let bare = all.clone()
+        bare.outputs = [mic.win.Device { id: "s", name: "Speakers (Realtek Audio)" }]
+        s.devices = bare.clone()
+        let x = studio(move s)?
+        for comes in [true, false] {
+            x.s.finds(mut x.k, bare)
+            update(mut x.s, mut x.k, .Fetch { what: .Cable })
+            x.s.fetched(mut x.k, "", 1000)
+            x.s.awaits_cable(mut x.k, 1500)
+            x.changed()
+            assert x.s.fetching is .Some(_) && x.s.asked == .Nothing
+            if comes { x.s.finds(mut x.k, all) }
+            x.s.awaits_cable(mut x.k, if comes { 2000 } else { 1000 + CABLE_COMES })
+            x.changed()
+            assert x.s.fetching is .None && x.s.cable_by == 0
+            assert x.s.asked == if comes { .Nothing } else { .StartAgain }
+            assert !comes || x.there("The virtual cable is ready")
+            assert x.there("The cable is not there yet") == !comes
+        }
+        x.close()
     }
 }
