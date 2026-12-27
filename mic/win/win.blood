@@ -38,6 +38,9 @@ pub shareable extern service Win {
     @target(os: "windows") fn inherit(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation"
     @target(os: "windows") fn start(app: u64, @ptr mut line: [u16], process: u64, thread: u64, inherit: i32, flags: u32, env: u64, dir: u64, @ptr startup: [u64], @ptr mut info: [u64]) -> i32 = "CreateProcessW"
     @target(os: "windows") fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    @target(os: "windows") fn leave(code: u32) = "ExitProcess"
+    /// More than 32 when it went well.
+    @target(os: "windows") fn open(window: u64, verb: u64, @ptr what: [u16], args: u64, folder: u64, show: i32) -> u64 = "ShellExecuteW"
     @target(os: "windows") fn end_process(process: u64, code: u32) -> i32 = "TerminateProcess"
 
     @target(os: "windows") fn open_file(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"

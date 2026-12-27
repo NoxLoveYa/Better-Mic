@@ -1,0 +1,17 @@
+/// Better Mic: the window, the tray icon and what holds the sound, the lights and the files together.
+Package {
+    name: "app"
+    version: "1.0.0"
+    entry: "app.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["app_icons"]
+        common: Link { c_sources: ["native/icons.c"], c_flags: ["-std=c23"] }
+    } }
+    deps: [
+        Dep { name: "mic", allow_ffi: true },
+        Dep { name: "buk", source: .Git { url: "https://github.com/NoxLoveYa/blood-ui-kit.git", tag: "v0.1.1", path: "kit" }, caps: [.Env, .Fs], allow_ffi: true, allow_callbacks: ["buk_frame_proc"] },
+        Dep { name: "buk.desktop", source: .Git { url: "https://github.com/NoxLoveYa/blood-ui-kit.git", tag: "v0.1.1", path: "desktop" }, caps: [.Scheduler], allow_ffi: true, allow_callbacks: ["buk_tray_proc"] },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+}

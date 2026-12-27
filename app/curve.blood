@@ -1,0 +1,68 @@
+/// The picture of a filter: what it does, and where the voice is on it now.
+namespace app
+
+fn has_curve(kind: mic.dsp.Kind) -> bool {
+    match kind { .Gain | .Limiter | .Gate | .Compressor | .Upward | .Expander | .Eq | .Dehum => true, _ => false }
+}
+
+/// The level that comes to a filter: that behind the one before it that is on.
+fn State.level_before(s: State, id: str) -> f32 {
+    let now = s.before
+    for f in s.saved.chain {
+        if f.id == id { return now }
+        for b in s.behind { if b.id == f.id { now = b.peak } }
+    }
+    now
+}
+
+/// The most the picture of the pitches shows, up and down, in dB.
+priv const REACH: f32 = 26.0
+priv fn pitch_y(db: f32, high: f32) -> f32 { high / 2.0 - std.f32.max(0.0 - REACH, std.f32.min(REACH, db)) / (REACH + 1.0) * high / 2.0 }
+
+fn curve(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, f: mic.dsp.Filter, wide: f32) {
+    let high: f32 = if k.t.low { 120.0 } else { 168.0 }
+    let pitches = f.kind == .Eq || f.kind == .Dehum
+    let ink = if f.on { k.t.ink } else { k.t.soft }
+    let (soft, faint) = (k.t.soft, k.t.tone_2)
+    let ground = v.style(ui.Style { bg: .Some(k.t.tone), radius: buk.RADIUS_CARD, clip_children: true })
+    v.stack("curve", ui.Box { h: .Fixed { pt: high }, style: ground }) { mut v =>
+        v.canvas_static("lines", ui.Size { w: wide, h: high }) { mut c =>
+            c.set_clip(ui.Rect { x: 0.0, y: 0.0, w: wide, h: high })
+            let line = ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }
+            let thin = ui.canvas.StrokeStyle { width: 1.0, ink: faint }
+            if pitches {
+                let hz: Vec<f32> = []
+                for i in 0..=160u64 { hz.push(30.0 * std.f32.pow(500.0, i.to_f32() / 160.0)) }
+                for db in [-12.0f32, 0.0, 12.0] { c.line(ui.canvas.Pt.new(0.0, pitch_y(db, high)), ui.canvas.Pt.new(wide, pitch_y(db, high)), thin) }
+                let heights = f.tones(hz, 50.0) ?? []
+                let step = wide / 160.0
+                for i in 1..heights.len() { c.line(ui.canvas.Pt.new((i - 1).to_f32() * step, pitch_y(heights[i - 1], high)), ui.canvas.Pt.new(i.to_f32() * step, pitch_y(heights[i], high)), line) }
+            } else {
+                for db in [-45.0f32, -30.0, -15.0] { c.line(ui.canvas.Pt.new(share_of(db) * wide, 0.0), ui.canvas.Pt.new(share_of(db) * wide, high), thin) }
+                c.line(ui.canvas.Pt.new(0.0, high), ui.canvas.Pt.new(wide, 0.0), thin)
+                // What lies under the picture stops right under its edge.
+                let under = high + 4.0
+                let (x, y) = (0.0f32, under)
+                for i in 0..=120u64 {
+                    let level = FLOOR + i.to_f32() * 0.5
+                    let to_x = share_of(level) * wide
+                    let to_y = std.f32.min(under, high - ((f.answer(level, false) ?? level) - FLOOR) / 60.0 * high)
+                    if i > 0 && (y < under || to_y < under) { c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(to_x, to_y), line) }
+                    x = to_x
+                    y = to_y
+                }
+                let level = s.level_before(f.id)
+                if s.runs() && f.on && level > FLOOR {
+                    let p = ui.canvas.Pt.new(share_of(level) * wide, high - share_of(f.answer(level, true) ?? level) * high)
+                    c.line(ui.canvas.Pt.new(p.x, high), p, ui.canvas.StrokeStyle { width: 1.5, ink: soft })
+                    c.line(p, ui.canvas.Pt.new(p.x + 0.01, p.y), ui.canvas.StrokeStyle { width: 11.0, ink, caps: ui.CAP_ROUND })
+                }
+            }
+        }
+    }
+    v.describe_image(if pitches { "How much it changes low and high sounds" } else { "What comes in, and what goes out" })
+    v.row("ends", ui.Box { justify: .SpaceBetween, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        buk.label(k, mut v, "low", if pitches { "Low sounds" } else { "Quiet comes in" })
+        buk.label(k, mut v, "high", if pitches { "High sounds" } else { "Loud comes in" })
+    }
+}

@@ -1,0 +1,118 @@
+/// The window: the bar, the screen, the strip and the dialogs. The settings are here too.
+namespace app
+
+fn draw(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let app = v.open_col("app", ui.Box { h: .Fill })
+    // Lights only where there are any.
+    let lights = s.light.there
+    let names: [str] = if lights { ["Voice", "Filters", "Lights", "Settings"] } else { ["Voice", "Filters", "Settings"] }
+    let places: [i64] = if lights { [VOICE, FILTERS, LIGHTS, SETTINGS] } else { [VOICE, FILTERS, SETTINGS] }
+    let current: i64 = 0
+    for i in 0..places.len { if places[i] == s.place { current = i.to_i64() } }
+    buk.bar(k, mut v, buk.Bar { name: NAME, current }, names, { i => .Place { i: places[i.to_u64()] } }) { mut _v => () }
+    if s.tunes() { tune_screen(s, k, mut v) } else {
+        match s.place {
+            1 => filters_screen(s, k, mut v)
+            2 => settings_screen(s, k, mut v)
+            3 => if lights { lights_screen(s, k, mut v) } else { voice_screen(s, k, mut v) }
+            _ => voice_screen(s, k, mut v)
+        }
+        strip(s, k, mut v)
+    }
+    v.end(move app)
+    dialogs(s, k, mut v)
+}
+
+fn settings_screen(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    buk.screen(k, mut v, "settings", buk.Screen {}) { mut v =>
+        let head: buk.Head<Do> = buk.Head { page: true, title: "Settings", sub: "Every change applies at once." }
+        buk.head(k, mut v, head) { mut _v => () }
+        buk.page_body(k, mut v, "body", buk.Page { above: 40.0 }) { mut v =>
+            buk.columns(k, mut v, "columns", { _w, mut v => app_settings(s, k, mut v) }, { _w, mut v => extras(s, k, mut v) })
+        }
+    }
+}
+
+priv fn app_settings(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    v.col("in", ui.Box { gap: 20.0 }) { mut v =>
+        buk.setting_group(k, mut v, "app", "App") { mut v =>
+            buk.setting(k, mut v, "theme", buk.Setting { title: "Theme", text: "System follows Windows." }) { mut v =>
+                buk.segments(k, mut v, "theme", buk.Segments { name: "Theme", current: s.saved.theme }, [buk.Choice { text: "System" }, buk.Choice { text: "Light" }, buk.Choice { text: "Dark" }], { i => .Theme { i } })
+            }
+            if s.autostart is .Some(on) {
+                buk.setting(k, mut v, "start", buk.Setting { title: "Start with Windows", text: "Your voice is ready before your first call." }) { mut v =>
+                    buk.switch(k, mut v, "on", buk.Switch { name: "Start with Windows", checked: on }, { on => .Autostart { on } })
+                }
+            }
+            buk.setting(k, mut v, "tray", buk.Setting { title: "Go on when the window is closed", text: "Better Mic stays beside the clock." }) { mut v =>
+                buk.switch(k, mut v, "on", buk.Switch { name: "Go on when the window is closed", checked: s.saved.close_to_tray }, { on => .CloseToTray { on } })
+            }
+        }
+        buk.setting_group(k, mut v, "files", "Files") { mut v =>
+            buk.setting(k, mut v, "presets", buk.Setting { title: "Presets", text: "Each is a small file that you can share." }) { mut v => buk.button(k, mut v, "open", buk.Button { text: "Open folder", small: true }, .Open { what: "presets" }) }
+        }
+        buk.setting_group(k, mut v, "about", "About") { mut v =>
+            buk.setting(k, mut v, "version", buk.Setting { title: "Better Mic $VERSION", text: "Free and open source.", link: .Some(("See it on GitHub", .Open { what: "https://github.com/NoxLoveYa/Better-Mic" })) }) { mut _v => () }
+        }
+    }
+}
+
+priv fn extras(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    v.col("in", ui.Box { gap: 20.0 }) { mut v =>
+        buk.setting_group(k, mut v, "sound", "Sound") { mut v =>
+            let cable = s.cable() is .Some(_)
+            let line = if s.fetches(.Cable) { fetch_line(s) } else if cable { "Installed. It takes your voice to other apps." } else { "Other apps need it to hear you." }
+            let set: buk.Setting<Do> = buk.Setting { title: "Virtual cable", text: line, wrap: true, link: .Some(("By VB-Audio, donations welcome", .Open { what: "https://vb-audio.com/Cable/" })) }
+            buk.setting(k, mut v, "cable", set) { mut v => if !cable { install(s, k, mut v, .Cable) } }
+            let line = if s.fetches(.Nvidia) { fetch_line(s) } else if s.nvidia.there { "Installed. The noise remover can use it." } else if s.gpu is .Some(g) { "Takes out more noise, on your ${g.name}." } else { "Needs an RTX card, which this PC does not have." }
+            buk.setting(k, mut v, "nvidia", buk.Setting { title: "NVIDIA noise remover", text: line, wrap: true }) { mut v => if !s.nvidia.there && s.gpu is .Some(_) { install(s, k, mut v, .Nvidia) } }
+            buk.setting(k, mut v, "windows", buk.Setting { title: "Sound settings of Windows", text: "How loud your microphone is before all filters." }) { mut v => buk.button(k, mut v, "open", buk.Button { text: "Open", small: true, icon_after: .LinkOut }, .Open { what: "ms-settings:sound" }) }
+        }
+        if s.runs() {
+            buk.setting_group(k, mut v, "now", "Right now") { mut v =>
+                fact(k, mut v, "wait", "Waits before the output", "${number(s.news.waiting.to_f64(), 0)} ms")
+                fact(k, mut v, "load", "Share of one processor core", "${number(s.news.load.to_f64() * 100.0, 1)}%")
+                fact(k, mut v, "missed", "Gaps in the sound", if s.news.missed == 0 { "None" } else { "${s.news.missed} samples" })
+                fact(k, mut v, "alone", "Screen sharing hears it twice", if s.news.alone { "No" } else { "It can" })
+            }
+        }
+    }
+}
+
+priv fn install(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, what: mic.win.Extra) {
+    buk.button(k, mut v, "install", buk.Button { text: if s.fetches(what) { "Installing…" } else { "Install" }, small: true, disabled: s.fetching is .Some(_) }, .Fetch { what })
+}
+
+priv fn fact(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, key: str, name: str, value: str) {
+    buk.setting(k, mut v, key, buk.Setting { title: name.clone() }) { mut v => buk.words(mut v, "value", value, .Text, buk.TEXT_BODY, k.t.soft) }
+}
+
+priv fn dialogs(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let no: Do = .Ask { what: .Nothing }
+    match s.asked {
+        .Nothing => {}
+        .SaveAs => {
+            let d: buk.Dialog<Do> = buk.Dialog { title: "Save as a new preset", main: .Some(("Save", .SaveAs)), main_disabled: std.text.trim(s.name) == "", main_tip: "It needs a name", cancel: .Some(("Cancel", no)) }
+            buk.dialog(k, mut v, "save", d) { mut v =>
+                k.start_here(v)
+                buk.field(k, mut v, "name", buk.Field { text: s.name.clone(), name: "Name", hint: "Streaming", error: s.name_wrong.clone(), tall: true, on: .Sheet, help: if s.preset(std.text.trim(s.name)) is .Some(p) { "Saves over ${p.name}." } else { "" } }, { t => .Name { t: t.clone() } })
+            }
+        }
+        .DropPreset => {
+            let d: buk.Dialog<Do> = buk.Dialog { title: "Delete ${s.saved.preset}?", text: "Your filters stay as they are now. You can undo this for a moment.", main: .Some(("Delete", .DropPreset)), cancel: .Some(("Cancel", no)) }
+            buk.dialog(k, mut v, "drop", d) { mut _v => () }
+        }
+        .Nvidia => {
+            let has = s.gpu is .Some(_)
+            let d: buk.Dialog<Do> = buk.Dialog {
+                title: "NVIDIA can take out more noise", main: .Some((if has { "Install" } else { "OK" }, if has { .Fetch { what: .Nvidia } } else { no.clone() })), cancel: if has { .Some(("Not now", no)) } else { .None }
+                text: if s.gpu is .Some(g) { "Your ${g.name} can do it, and gets keys and fans out better. It is some 700 MB to fetch, and NVIDIA’s own installer opens." } else { "It needs an RTX card, which this PC does not have. RNNoise works on every PC." }
+            }
+            buk.dialog(k, mut v, "nvidia", d) { mut _v => () }
+        }
+        .StartAgain => {
+            let d: buk.Dialog<Do> = buk.Dialog { title: "Start your PC again", text: "The virtual cable is installed. Windows may only show it after a restart.", main: .Some(("OK", no)) }
+            buk.dialog(k, mut v, "again", d) { mut _v => () }
+        }
+    }
+}

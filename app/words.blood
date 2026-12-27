@@ -1,0 +1,170 @@
+/// What the filters are called, what they do and how their numbers are read, in plain words.
+namespace app
+
+/// A number with this many digits after the point, and with the sign people write.
+fn number(x: f64, digits: u32) -> str {
+    let scale: f64 = if digits == 0 { 1.0 } else if digits == 1 { 10.0 } else { 100.0 }
+    let whole = std.f64.round(std.f64.abs(x) * scale).to_u64()
+    let sign = if x < 0.0 && whole > 0 { "−" } else { "" }
+    if digits == 0 { return "$sign$whole" }
+    let rest = whole % scale.to_u64()
+    if digits == 1 { "$sign${whole / 10}.$rest" } else { "$sign${whole / 100}.${if rest < 10 { "0" } else { "" }}$rest" }
+}
+
+fn decibels(x: f64, signed: bool) -> str {
+    let n = number(x, if std.f64.abs(x - std.f64.round(x)) < 0.05 { 0 } else { 1 })
+    if signed && x >= 0.05 { "+$n dB" } else { "$n dB" }
+}
+
+fn title(k: mic.dsp.Kind) -> str {
+    match k {
+        .Dehum => "Hum remover", .Denoise => "Noise remover", .Gate => "Noise gate", .Expander => "Expander"
+        .Eq => "Equaliser", .Compressor => "Compressor", .Upward => "Upward compressor", .Limiter => "Limiter"
+        .Gain => "Gain", .Delay => "Delay", .Polarity => "Flipped polarity"
+    }
+}
+
+fn about(k: mic.dsp.Kind) -> str {
+    match k {
+        .Dehum => "Takes out the 50 or 60 Hz hum of the mains and its buzz."
+        .Denoise => "Takes out fans, keys and other noise behind your voice."
+        .Gate => "Closes the microphone while you do not talk."
+        .Expander => "Turns quiet sounds in the background down further."
+        .Eq => "Makes your voice warmer, clearer or less boxy."
+        .Compressor => "Holds loud words back, so that all are about as loud."
+        .Upward => "Lifts quiet words, and leaves loud ones alone."
+        .Limiter => "Never lets the sound above a level, so that a shout does not crackle."
+        .Gain => "Makes everything louder or quieter."
+        .Delay => "Sends your voice later, to fit a video."
+        .Polarity => "Turns the wave over. Try it when two microphones thin each other out."
+    }
+}
+
+/// The order in which people look for them.
+const MENU: [mic.dsp.Kind; 11] = [.Denoise, .Gain, .Eq, .Compressor, .Limiter, .Gate, .Expander, .Dehum, .Upward, .Delay, .Polarity]
+
+/// How a number of a filter is shown.
+struct Label {
+    name: str
+    /// What moving it does.
+    line: str
+    /// For those who know what they do: it stands under "Fine-tune".
+    fine: bool = false
+}
+
+priv fn lab(name: str, line: str) -> Label { Label { name: name.clone(), line: line.clone() } }
+priv fn fine(name: str, line: str) -> Label { Label { name: name.clone(), line: line.clone(), fine: true } }
+
+fn label_of(k: mic.dsp.Kind, key: str) -> Label {
+    match (k, key) {
+        (.Denoise, _) => lab("Strength", "Less lets some of the room through and sounds more natural.")
+        (.Dehum, "harmonics") => fine("Harmonics", "How many multiples of the hum go too.")
+        (.Dehum, _) => fine("Narrowness", "Higher takes less of your voice, but the hum has to be steady.")
+        (.Gate, "open_threshold") => lab("Opens at", "Louder than this is you.")
+        (.Gate, "close_threshold") => lab("Closes at", "Quieter than this is the room. Keep it below the other.")
+        (.Gate, "attack_time") => fine("Attack", "How long it takes to open.")
+        (.Gate, "hold_time") => fine("Hold", "How long it stays open after a word.")
+        (.Gate, "release_time") => fine("Release", "How long it takes to close.")
+        (.Eq, "low") => lab("Low", "Warmth, and rumble. Below 800 Hz.")
+        (.Eq, "mid") => lab("Middle", "The body of a voice. Less of it sounds less boxy. Around 2 kHz.")
+        (.Eq, "high") => lab("High", "Clearness, and hiss. Above 5 kHz.")
+        (.Expander, "threshold") => lab("Works below", "Sounds quieter than this are turned down.")
+        (.Expander, "ratio") => lab("Strength", "How much further down.")
+        (.Compressor, "threshold") => lab("Works above", "Sounds louder than this are held back.")
+        (.Compressor, "ratio") => lab("Strength", "How much they are held back.")
+        (.Upward, "threshold") => lab("Works below", "Sounds quieter than this are lifted.")
+        (.Upward, "ratio") => lab("Strength", "How much they are lifted.")
+        (.Compressor, "output_gain") => lab("Gain after it", "Brings back the loudness it took.")
+        (_, "output_gain") => fine("Gain after it", "Makes the result louder or quieter.")
+        (.Limiter, "threshold") => lab("Never above", "0 dB is the most there is.")
+        (_, "attack_time") => fine("Attack", "How fast it starts.")
+        (_, "release_time") => fine("Release", "How fast it lets go.")
+        (.Gain, _) => lab("Gain", "The Voice page says when it is too much.")
+        _ => lab("Delay", "One second is 1000 ms.")
+    }
+}
+
+/// The order on the screen: what matters first.
+fn shown_ranges(k: mic.dsp.Kind) -> Vec<mic.dsp.Range> {
+    let all = k.ranges()
+    let first: Vec<mic.dsp.Range> = []
+    for key in ["threshold", "ratio"] { for r in all { if r.key == key { first.push(mic.dsp.Range { key: r.key.clone(), low: r.low, high: r.high, step: r.step, start: r.start }) } } }
+    for r in all { if r.key != "threshold" && r.key != "ratio" { first.push(mic.dsp.Range { key: r.key.clone(), low: r.low, high: r.high, step: r.step, start: r.start }) } }
+    first
+}
+
+fn value_text(key: str, x: f64) -> str {
+    match key {
+        "intensity" => "${number(x * 100.0, 0)}%"
+        "ratio" => "${number(x, if std.f64.abs(x - std.f64.round(x)) < 0.05 { 0 } else { 1 })} to 1"
+        "harmonics" | "q" => number(x, 0)
+        "attack_time" | "hold_time" | "release_time" | "delay" => "${number(x, 0)} ms"
+        "gain" | "output_gain" | "low" | "mid" | "high" => decibels(x, true)
+        _ => decibels(x, false)
+    }
+}
+
+/// A filter in a few words, for its row in the list.
+fn summary(f: mic.dsp.Filter) -> str {
+    match f.kind {
+        .Denoise => "${if f.text("method", "rnnoise") == "nvidia" { "NVIDIA" } else { "RNNoise" }}, ${value_text("intensity", f.number("intensity", 1.0))}"
+        .Dehum => {
+            let hz = f.text("frequency", "auto")
+            if hz == "auto" || hz == "" { "Finds out 50 or 60 Hz" } else { "$hz Hz" }
+        }
+        .Gate => "Opens at ${decibels(f.number("open_threshold", 0.0), false)}"
+        .Expander => "Below ${decibels(f.number("threshold", 0.0), false)}, ${value_text("ratio", f.number("ratio", 1.0))}"
+        .Upward => "Below ${decibels(f.number("threshold", 0.0), false)}, ${value_text("ratio", f.number("ratio", 1.0))}"
+        .Compressor => "Above ${decibels(f.number("threshold", 0.0), false)}, ${value_text("ratio", f.number("ratio", 1.0))}"
+        .Eq => "${decibels(f.number("low", 0.0), true)}, ${decibels(f.number("mid", 0.0), true)}, ${decibels(f.number("high", 0.0), true)}"
+        .Limiter => "Never above ${decibels(f.number("threshold", 0.0), false)}"
+        .Gain => decibels(f.number("gain", 0.0), true)
+        .Delay => "${number(f.number("delay", 0.0), 0)} ms"
+        .Polarity => "Nothing to set"
+    }
+}
+
+fn light_name(e: mic.light.Effect) -> str {
+    match e {
+        .Off => "Leave them alone", .Solid => "Solid", .Paint => "Painting", .Breathing => "Breathing", .Rainbow => "Rainbow", .Wave => "Wave"
+        .Aurora => "Aurora", .Fire => "Fire", .Lava => "Lava", .Plasma => "Plasma", .Twinkle => "Twinkle", .Rain => "Rain", .Spiral => "Spiral"
+        .Comet => "Comet", .Voice => "Voice meter"
+    }
+}
+
+fn part_title(p: mic.tune.Part) -> str {
+    match p { .Silence => "Stay silent", .Normal => "Speak as always", .Quiet => "Speak softly", .Loud => "Be loud", .Noise => "Make some noise" }
+}
+
+fn part_line(p: mic.tune.Part) -> str {
+    match p {
+        .Silence => "Do not talk or move. This finds out what your room sounds like."
+        .Normal => "Read this aloud, as loud as you usually talk."
+        .Quiet => "Read this aloud, as softly as you ever talk with others."
+        .Loud => "Shout this, as if you had just won."
+        .Noise => "Type on your keyboard or tap your desk. Do not talk."
+    }
+}
+
+fn part_read(p: mic.tune.Part) -> str {
+    match p {
+        .Normal => "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs."
+        .Quiet => "How vexingly quick daft zebras jump."
+        .Loud => "Yes! Let’s go!"
+        _ => ""
+    }
+}
+
+/// What a part of the tuning found, as something to do about it.
+fn verdict_text(v: mic.tune.Verdict) -> str {
+    match v {
+        .Good => "Got it."
+        .NoSound => "Nothing arrived from the microphone. Check that it is plugged in and not muted, then do this part again."
+        .NotHeard => "Your voice was not heard. Go closer to the microphone or turn it up, then do this part again."
+        .TooQuiet => "Your microphone is very quiet. Turning it up in the sound settings of Windows gives a better result."
+        .NotQuieter => "That was as loud as before. Do it again more softly, or go on."
+        .Clips => "That was more than the microphone can take. Turn it down a little in the sound settings of Windows, then do this part again."
+    }
+}
+
+fn tone_name(t: mic.tune.Tone) -> str { match t { .Balanced => "Balanced", .Warm => "Warm", .Crisp => "Crisp", .Broadcast => "Radio" } }

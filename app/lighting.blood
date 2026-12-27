@@ -1,0 +1,151 @@
+/// What the user does with the lights.
+namespace app
+
+/// The tools of the painting.
+const BRUSH: i64 = 0
+const ERASER: i64 = 1
+const PIPETTE: i64 = 2
+
+const SWATCHES: [u32; 10] = [0xFFFFFFu32, 0x000000, 0xFF3B3B, 0xFF9F1C, 0xFFE14D, 0x3BFF6A, 0x2EE6D6, 0x3B82FF, 0x8A3BFF, 0xFF3BD0]
+
+struct Paint {
+    tool: i64 = BRUSH
+    colour: u32 = 0x2EE6D6
+    /// The other side of the microphone gets the same.
+    mirror: bool = false
+    /// The light the keyboard is at: column, then row from the top.
+    column: i64 = 6
+    row: i64 = 4
+    /// Where the stroke was last; none without one.
+    last: Option<(i64, i64)> = .None
+    past: Vec<mic.light.Look> = []
+    ahead: Vec<mic.light.Look> = []
+    /// What changed last: the same again is the same step.
+    what: str = ""
+    recent: Vec<u32> = []
+}
+
+fn to_u32(c: mic.light.Rgb) -> u32 { (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32() }
+fn to_rgb(c: u32) -> mic.light.Rgb { mic.light.Rgb { r: ((c >> 16) & 0xFF).to_u8(), g: ((c >> 8) & 0xFF).to_u8(), b: (c & 0xFF).to_u8() } }
+
+priv fn between(a: u8, b: u8, t: f32) -> u8 { std.f32.round(a.to_f32() + (b.to_f32() - a.to_f32()) * t).to_u8() }
+fn mixed(a: mic.light.Rgb, b: mic.light.Rgb, t: f32) -> mic.light.Rgb { mic.light.Rgb { r: between(a.r, b.r, t), g: between(a.g, b.g, t), b: between(a.b, b.b, t) } }
+
+/// The look goes to the microphone and into the settings.
+fn State.lit(mut s: State) {
+    s.asks.push(.Light { l: s.saved.look.clone() })
+    s.dirty = true
+}
+
+fn State.lights_remember(mut s: State, what: str) {
+    if what != "" && what == s.paint.what { return }
+    s.paint.what = what.clone()
+    s.paint.past.push(s.saved.look.clone())
+    s.paint.ahead = []
+    if s.paint.past.len() > 50 { let _ = s.paint.past.remove(0) ?? mic.light.Look {} }
+}
+
+fn State.lights_undo(mut s: State, back: bool) {
+    let n = if back { s.paint.past.len() } else { s.paint.ahead.len() }
+    if n == 0 { return }
+    let now = s.saved.look.clone()
+    s.paint.what = ""
+    s.paint.last = .None
+    if back {
+        s.saved.look = s.paint.past.remove(n - 1) ?? mic.light.Look {}
+        s.paint.ahead.push(now)
+    } else {
+        s.saved.look = s.paint.ahead.remove(n - 1) ?? mic.light.Look {}
+        s.paint.past.push(now)
+    }
+    s.lit()
+}
+
+/// The painting starts as the solid colours, not black.
+fn State.first_painting(mut s: State) {
+    if s.saved.look.painted { return }
+    s.saved.look.painted = true
+    let (top, bottom) = (s.saved.look.top, s.saved.look.bottom)
+    s.fill_with({ _c, r => if r < 4 { 0.0 } else if r > 4 { 1.0 } else { 0.5 } }, top, bottom)
+}
+
+@inline
+fn State.fill_with(mut s: State, share: |u64, u64| -> f32, a: mic.light.Rgb, b: mic.light.Rgb) {
+    let all: Vec<mic.light.Rgb> = Vec.filled(mic.light.LEDS, mic.light.BLACK)
+    for i in 0..mic.light.LEDS {
+        let (c, r) = mic.light.place(i)
+        all[i] = mixed(a, b, share(c, r))
+    }
+    s.saved.look.paint = all
+}
+
+fn State.dye(mut s: State, top: bool, d: buk.Dyed) {
+    let .Edited { colour, .. } = d else { return }
+    s.lights_remember(if top { "top" } else { "bottom" })
+    let c = to_rgb(colour)
+    if top || s.saved.look.linked { s.saved.look.top = c }
+    if !top || s.saved.look.linked { s.saved.look.bottom = c }
+    s.lit()
+}
+
+/// The brush is at a light, or has left them (-1).
+fn State.stroke(mut s: State, column: i64, row: i64, done: bool) {
+    let on = column >= 0 && column < mic.light.COLUMNS.to_i64() && row >= 0 && row < mic.light.ROWS.to_i64()
+    if on {
+        s.paint.column = column
+        s.paint.row = row
+        if s.paint.tool == PIPETTE {
+            if s.paint.last is .None {
+                s.paint.colour = to_u32(s.saved.look.paint[mic.light.led(column.to_u64(), row.to_u64())])
+                s.paint.last = .Some((column, row))
+            }
+        } else if s.paint.last != .Some((column, row)) {
+            if s.paint.last is .None { s.lights_remember("") }
+            let (c0, r0) = s.paint.last ?? (column, row)
+            // A fast stroke jumps over lights: those between belong to it.
+            let n = std.num.max(std.num.max(column - c0, c0 - column), std.num.max(row - r0, r0 - row))
+            for i in 0..=n {
+                let t: f32 = if n == 0 { 0.0 } else { i.to_f32() / n.to_f32() }
+                s.dab(std.f32.round(c0.to_f32() + (column - c0).to_f32() * t).to_i64(), std.f32.round(r0.to_f32() + (row - r0).to_f32() * t).to_i64())
+            }
+            s.paint.last = .Some((column, row))
+            s.lit()
+        }
+    }
+    if done {
+        if s.paint.last is .Some(_) { if s.paint.tool == PIPETTE { s.paint.tool = BRUSH } else if s.paint.tool == BRUSH { s.used_colour() } }
+        s.paint.last = .None
+    }
+}
+
+priv fn State.dab(mut s: State, column: i64, row: i64) {
+    let c = if s.paint.tool == ERASER { mic.light.BLACK } else { to_rgb(s.paint.colour) }
+    s.saved.look.paint[mic.light.led(column.to_u64(), row.to_u64())] = c
+    if s.paint.mirror { s.saved.look.paint[mic.light.led(((12 - column) % 12).to_u64(), row.to_u64())] = c }
+}
+
+/// The last colours stay at hand, but for those that are always there.
+priv fn State.used_colour(mut s: State) {
+    let now = s.paint.colour
+    for c in SWATCHES { if c == now { return } }
+    let old = std.mem.take(mut s.paint.recent)
+    s.paint.recent.push(now)
+    for c in old { if c != now && s.paint.recent.len() < 8 { s.paint.recent.push(c) } }
+}
+
+const FILLS: [str; 4] = ["All like the brush", "Top to bottom", "Front to back", "All off"]
+
+fn State.fill(mut s: State, i: i64) {
+    s.lights_remember("")
+    let (top, bottom, brush) = (s.saved.look.top, s.saved.look.bottom, to_rgb(s.paint.colour))
+    match i {
+        0 => {
+            s.fill_with({ _c, _r => 0.0 }, brush, brush)
+            s.used_colour()
+        }
+        1 => s.fill_with({ _c, r => r.to_f32() / 8.0 }, top, bottom)
+        2 => s.fill_with({ c, _r => std.f32.abs(c.to_f32() - 6.0) / 6.0 }, top, bottom)
+        _ => s.fill_with({ _c, _r => 0.0 }, mic.light.BLACK, mic.light.BLACK)
+    }
+    s.lit()
+}

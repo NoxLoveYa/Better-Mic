@@ -1,0 +1,160 @@
+/// The lights of the QuadCast 2 S: what they show now, and how they look.
+namespace app
+
+/// The space between two lights.
+priv const APART: f32 = 5.0
+
+/// How large a light is on the screen, for the room there is.
+fn light_size(k: buk.Kit<Do>) -> f32 {
+    let wide = k.page_width() - k.t.side - k.t.side_gap - 56.0
+    let high = k.size.h - buk.BAR - k.t.head - STRIP - 150.0
+    std.f32.floor(std.f32.max(14.0, std.f32.min(44.0, std.f32.min(wide / 12.0, high / 9.0) - APART)))
+}
+
+fn lights_screen(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let look = s.saved.look
+    buk.screen(k, mut v, "lights", buk.Screen { fades: false }) { mut v =>
+        let trouble = s.light.trouble
+        let head: buk.Head<Do> = buk.Head {
+            title: "Lights", sub_icon: if trouble != "" { .Alert } else { .None }, sub_strong: trouble != ""
+            sub: if trouble != "" { trouble.clone() } else if look.effect == .Off { "The microphone shows its own lights." } else if s.muted && look.red_when_muted && s.runs() { "Red, because you are muted." } else { "Your microphone shows this now." }
+        }
+        buk.head(k, mut v, head) { mut v =>
+            buk.button(k, mut v, "undo", buk.Button { icon: .Undo, tip: "Undo", kind: .Quiet, disabled: s.paint.past.len() == 0 }, .LightUndo { back: true })
+            buk.button(k, mut v, "redo", buk.Button { icon: own_icon(REDO), tip: "Redo", kind: .Quiet, disabled: s.paint.ahead.len() == 0 }, .LightUndo { back: false })
+        }
+        buk.stage(k, mut v, true) { mut v =>
+            v.col("place", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 16.0 } }) { mut v =>
+                microphone(s, k, mut v)
+                if look.effect == .Paint { painting(s, k, mut v) }
+            }
+            buk.side(k, mut v) { mut v => look_side(s, k, mut v) }
+        }
+        if !k.asking() {
+            v.key(.Char { ch: 0x7A }, ui.Mods { cmd: true }, .App(.LightUndo { back: true }))
+            v.key(.Char { ch: 0x79 }, ui.Mods { cmd: true }, .App(.LightUndo { back: false }))
+            v.key(.Char { ch: 0x7A }, ui.Mods { cmd: true, shift: true }, .App(.LightUndo { back: false }))
+        }
+    }
+}
+
+/// The lights unrolled: the front in the middle, the back at the sides.
+priv fn microphone(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let size = light_size(k)
+    let step = size + APART
+    let paints = s.saved.look.effect == .Paint
+    let body = v.style(ui.Style { bg: .Some(k.t.sheet), radius: 28.0 })
+    v.col("microphone", ui.Box { w: .Hug, gap: 12.0, style: body, pad: ui.Insets { left: 26.0, top: 26.0, right: 26.0, bottom: 16.0 } }) { mut v =>
+        let g = v.open_stack("grid", ui.Box { w: .Fixed { pt: 12.0 * step - APART }, h: .Fixed { pt: 9.0 * step - APART } })
+        let id = v.last_id()
+        if paints {
+            v.on_click(.Kit(.Nothing))
+            v.describe_click_label("Lights to paint")
+            v.describe(0, "Column ${s.paint.column + 1} of 12, row ${s.paint.row + 1} of 9, ${s.colour_at(s.paint.column, s.paint.row)}")
+        }
+        for column in 0..mic.light.COLUMNS {
+            for row in 0..mic.light.ROWS {
+                let i = mic.light.led(column, row) * 3
+                let own = s.saved.look.effect == .Off
+                let shown = if paints { let c = s.saved.look.paint[i / 3]; (c.r, c.g, c.b) } else { (s.picture[i], s.picture[i + 1], s.picture[i + 2]) }
+                let c = (shown.0.to_u32() << 16) | (shown.1.to_u32() << 8) | shown.2.to_u32()
+                // A dark light is still there.
+                let fill = if own || c == 0 { k.t.tone } else { buk.rgb(c) }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: column.to_f32() * step, y: row.to_f32() * step, w: size, h: size }, fill, radius: size * 0.28 })
+            }
+        }
+        if paints && k.ringed(id) {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: s.paint.column.to_f32() * step - 3.0, y: s.paint.row.to_f32() * step - 3.0, w: size + 6.0, h: size + 6.0 }, fill: ui.Color.clear(), radius: size * 0.28 + 3.0, border_w: buk.FOCUS_WIDTH, border_color: k.t.ink })
+        }
+        v.end(move g)
+        if paints {
+            let (column, row) = (s.paint.column, s.paint.row)
+            v.on_drag { e =>
+                let at_x = std.f32.floor((e.x - e.rect.x) / step).to_i64()
+                let at_y = std.f32.floor((e.y - e.rect.y) / step).to_i64()
+                .Some(.App(.Stroke { column: at_x, row: at_y, done: e.kind is .End || e.kind is .Cancel }))
+            }
+            v.on_key(.Left, ui.Mods {}, .App(.Cell { column: column - 1, row }))
+            v.on_key(.Right, ui.Mods {}, .App(.Cell { column: column + 1, row }))
+            v.on_key(.Up, ui.Mods {}, .App(.Cell { column, row: row - 1 }))
+            v.on_key(.Down, ui.Mods {}, .App(.Cell { column, row: row + 1 }))
+            v.on_key(.Space, ui.Mods {}, .App(.Stroke { column, row, done: true }))
+            v.on_key(.Enter, ui.Mods {}, .App(.Stroke { column, row, done: true }))
+        }
+        v.row("sides", ui.Box { justify: .SpaceBetween }) { mut v =>
+            buk.label(k, mut v, "left", "Back")
+            buk.label(k, mut v, "front", "Front")
+            buk.label(k, mut v, "right", "Back")
+        }
+    }
+}
+
+fn State.colour_at(s: State, column: i64, row: i64) -> str { buk.colour_code(to_u32(s.saved.look.paint[mic.light.led(column.to_u64(), row.to_u64())])) }
+
+/// Tools and colours under the picture.
+priv fn painting(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    v.row("tools", ui.Box { w: .Hug, gap: 14.0, align: .Center }) { mut v =>
+        buk.segments(k, mut v, "tool", buk.Segments { name: "Tool", current: s.paint.tool }, [buk.Choice { icon: .Brush, tip: "Paint" }, buk.Choice { icon: .Eraser, tip: "Turn lights off" }, buk.Choice { icon: .Pipette, tip: "Take a colour from a light" }], { i => .Tool { i } })
+        v.row("colours", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            for i in 0..SWATCHES.len() + s.paint.recent.len() {
+                let c = if i < SWATCHES.len() { SWATCHES[i] } else { s.paint.recent[i - SWATCHES.len()] }
+                let style = v.style(ui.Style { bg: .Some(buk.rgb(c)), radius: 11.0, border_w: 1.0, border: .Some(k.t.edge) })
+                let on = c == s.paint.colour && s.paint.tool != ERASER
+                buk.control(k, mut v, "c$i", buk.colour_code(c), ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, style }, buk.Ways { radius: 11.0, meant: on, tip: buk.colour_code(c) }, .Brush { colour: c }) { mut _v => () }
+            }
+        }
+    }
+}
+
+priv fn look_side(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let look = s.saved.look
+    let at: i64 = 0
+    let effects: Vec<buk.Row> = []
+    for i in 0..mic.light.EFFECTS.len() {
+        let e = mic.light.EFFECTS[i]
+        if e == look.effect { at = i.to_i64() }
+        effects.push(buk.Row { text: light_name(e), checked: e == look.effect, gap: e == .Breathing || e == .Paint || e == .Off })
+    }
+    buk.side_group(k, mut v, "look", "Look", .None) { mut v =>
+        buk.setting(k, mut v, "effect", buk.Setting { title: "Effect" }) { mut v =>
+            buk.menu_button(k, mut v, "menu", buk.Button { text: light_name(look.effect), icon_after: .ChevronDown, small: true, most: 170.0 }, buk.Menu { rows: move effects, name: "Effect", align_right: true, start: at }, { i => .Effect { i } })
+        }
+        if look.effect != .Off {
+            buk.slider_row(k, mut v, "brightness", buk.Slider { name: "Brightness", value: look.brightness.to_f32(), min: 0.0, max: 100.0, step: 1.0, said: "${look.brightness}%" }, 80.0, { e => .LightNumber { key: "brightness", to: e.value, done: e.done } })
+        }
+        if look.effect.moves() {
+            buk.slider_row(k, mut v, "speed", buk.Slider { name: "Speed", value: look.speed.to_f32(), min: 0.0, max: 100.0, step: 1.0, said: "${look.speed}%" }, 80.0, { e => .LightNumber { key: "speed", to: e.value, done: e.done } })
+            buk.setting(k, mut v, "voice", buk.Setting { title: "Follow my voice" }) { mut v => buk.switch(k, mut v, "on", buk.Switch { name: "Follow my voice", checked: look.voice }, { on => .LightFlag { key: "voice", on } }) }
+        }
+        if look.effect != .Off {
+            buk.setting(k, mut v, "muted", buk.Setting { title: "Red while muted" }) { mut v => buk.switch(k, mut v, "on", buk.Switch { name: "Red while muted", checked: look.red_when_muted }, { on => .LightFlag { key: "muted", on } }) }
+        }
+    }
+    if look.effect.has_colours() || look.effect == .Paint {
+        buk.side_group(k, mut v, "colours", "Colours", .None) { mut v =>
+            if look.effect == .Paint {
+                buk.setting(k, mut v, "mirror", buk.Setting { title: "Both sides alike" }) { mut v => buk.switch(k, mut v, "on", buk.Switch { name: "Both sides alike", checked: s.paint.mirror }, { on => .Mirror { on } }) }
+            } else {
+                buk.setting(k, mut v, "linked", buk.Setting { title: "One colour" }) { mut v => buk.switch(k, mut v, "on", buk.Switch { name: "One colour", checked: look.linked }, { on => .LightFlag { key: "linked", on } }) }
+            }
+            let one = look.linked && look.effect != .Paint
+            v.row("swatches", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if look.effect == .Paint { swatch(k, mut v, "brush", "Brush", "Colour of the brush", s.paint.colour) { d => if d is .Edited { colour, .. } { .Brush { colour } } else { .Look } } }
+                swatch(k, mut v, "top", if one { "All lights" } else { "Top" }, if one { "Colour of the lights" } else { "Colour of the top" }, to_u32(look.top)) { d => .Dye { top: true, d } }
+                if !one { swatch(k, mut v, "bottom", "Bottom", "Colour of the bottom", to_u32(look.bottom)) { d => .Dye { top: false, d } } }
+            }
+            if look.effect == .Paint {
+                v.col("fills", ui.Box { gap: 6.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    for r in 0..2 { v.row_at("fills", r, ui.Box { gap: 6.0 }) { mut v => for i in 2 * r..2 * r + 2 { buk.button(k, mut v, "fill$i", buk.Button { text: FILLS[i].clone(), small: true }, .Fill { i: i.to_i64() }) } } }
+                }
+            }
+        }
+    }
+}
+
+priv fn swatch(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, key: str, text: str, name: str, colour: u32, said: |buk.Dyed| -> Do) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        buk.colour_field(k, mut v, "colour", buk.Colours { name: name.clone(), colours: [colour], most: 1, swatch: name.clone() }, said)
+        buk.label(k, mut v, "text", text)
+    }
+}

@@ -1,0 +1,201 @@
+/// The first screen: whether it runs, what it sounds like, from where to where the voice goes.
+namespace app
+
+fn State.title(s: State) -> str {
+    let gone = s.waits_for()
+    if gone != "" && !s.runs() { return "Waiting for $gone" }
+    match s.news.run {
+        .On => if s.muted { "You are muted" } else { "Your voice is live" }
+        .Starting => "Starting…"
+        .Failed { .. } => "The sound has stopped"
+        .Off => "Better Mic is off"
+    }
+}
+
+fn State.subtitle(s: State) -> str {
+    if s.waits_for() != "" && !s.runs() { return "It goes on by itself when it is plugged in again." }
+    match s.news.run {
+        .On => if s.muted { "Other apps hear nothing." } else { "Other apps hear you through your filters." }
+        .Starting => "One moment."
+        .Failed { why } => why.clone()
+        .Off => "Press Start, and other apps hear you through your filters."
+    }
+}
+
+fn voice_screen(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    buk.screen(k, mut v, "voice", buk.Screen { save: .Some(.Save) }) { mut v =>
+        let trouble = s.news.run is .Failed { .. }
+        let head: buk.Head<Do> = buk.Head { page: true, title: s.title(), sub: s.subtitle(), sub_icon: if trouble { .Alert } else { .None }, sub_strong: trouble }
+        buk.head(k, mut v, head) { mut v =>
+            buk.button(k, mut v, "tune", buk.Button { text: "Tune to my voice", icon: own_icon(TUNE) }, .Tune { on: true })
+        }
+        buk.page_body(k, mut v, "body", buk.Page { gap: 20.0 }) { mut v =>
+            if !s.saved.welcomed && s.looked { first_steps(s, k, mut v) }
+            past_picture(s, k, mut v)
+            way(s, k, mut v)
+        }
+    }
+}
+
+/// The last seconds: the microphone up, what others hear down.
+priv fn past_picture(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let wide = k.page_width() - 48.0
+    let high: f32 = if k.t.low { 96.0 } else { 168.0 }
+    let (behind, front) = (k.t.soft, k.t.ink)
+    card(k, mut v, "past", ui.Box { gap: 14.0, pad: ui.Insets.xy(24.0, 20.0) }) { mut v =>
+        v.canvas_static("picture", ui.Size { w: wide, h: high }) { mut c =>
+            let step = wide / PAST.to_f32()
+            let bar = std.f32.max(2.0, step * 0.56)
+            let middle = high / 2.0
+            for i in 0..PAST {
+                let x = (i.to_f32() + 0.5) * step
+                let from = bar / 2.0 + 1.5
+                let long = middle - bar - from
+                let a = middle - from - share_of(s.past[i]) * long
+                let b = middle + from + share_of(s.past_after[i]) * long
+                c.line(ui.canvas.Pt.new(x, middle - from), ui.canvas.Pt.new(x, a - 0.01), ui.canvas.StrokeStyle { width: bar, ink: behind, caps: ui.CAP_ROUND })
+                c.line(ui.canvas.Pt.new(x, middle + from), ui.canvas.Pt.new(x, b + 0.01), ui.canvas.StrokeStyle { width: bar, ink: front, caps: ui.CAP_ROUND })
+            }
+        }
+        v.describe_image("The last seconds of your voice")
+        v.row("legend", ui.Box { gap: 20.0, align: .Center }) { mut v =>
+            legend(k, mut v, "in", behind, "Microphone")
+            legend(k, mut v, "out", front, "What others hear")
+        }
+    }
+}
+
+priv fn legend(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, key: str, ink: ui.Color, text: str) {
+    let dot = v.style(ui.Style { bg: .Some(ink), radius: 4.0 })
+    v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot })
+        buk.label(k, mut v, "text", text)
+    }
+}
+
+/// From the microphone through the filters to where others listen.
+priv fn way(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let on: u64 = 0
+    for f in s.saved.chain { if f.on { on += 1 } }
+    let all = s.saved.chain.len()
+    let (ins, in_ids) = s.inputs()
+    let (outs, out_ids) = s.outputs()
+    let from = if s.microphone() is .Some(d) { short_name(d.name) } else { "None found" }
+    let to = if s.target() is .Some(d) { d.name.clone() } else { "Nowhere yet" }
+    let most = (k.page_width() - 2.0 * buk.GAP_CARD) / 3.0 - 40.0
+    v.col("way", ui.Box { gap: 14.0 }) { mut v =>
+        v.row("cards", ui.Box { gap: buk.GAP_CARD }) { mut v =>
+            stop(k, mut v, "from", own_icon(MIC), "Your microphone") { mut v =>
+                buk.menu_button(k, mut v, "menu", buk.Button { text: from.clone(), icon_after: .ChevronDown, on: .Sheet, most }, buk.Menu { rows: ins.clone(), name: "Your microphone" }, { i => .Input { id: in_ids[i.to_u64()].clone() } })
+            }
+            stop(k, mut v, "filters", .Sliders, if s.saved.preset == "" { "Your filters" } else if s.preset_changed() { "Filters from ${s.saved.preset}, changed" } else { "Filters from ${s.saved.preset}" }) { mut v =>
+                buk.button(k, mut v, "go", buk.Button { text: if all == 0 { "None" } else if on == all { "$all on" } else { "$on of $all on" }, icon_after: .ChevronRight, on: .Sheet, most }, .Place { i: FILTERS })
+            }
+            stop(k, mut v, "to", own_icon(CHAT), "Your voice goes to") { mut v =>
+                buk.menu_button(k, mut v, "menu", buk.Button { text: to.clone(), icon_after: .ChevronDown, on: .Sheet, most }, buk.Menu { rows: outs.clone(), name: "Where your voice goes", align_right: true }, { i => .Output { id: out_ids[i.to_u64()].clone() } })
+            }
+        }
+        if s.target() is .Some(d) {
+            v.row("help", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                buk.icon(mut v, "icon", .Info, 18.0, k.t.soft)
+                buk.words_wrap(mut v, "text", if is_cable(d.name) { "In Discord, OBS or a game, choose “${other_end(d.name)}” as the microphone." } else { "Your voice comes out of these speakers. For other apps to hear it, choose the virtual cable." }, .Text, buk.TEXT_BODY, k.t.soft)
+            }
+        }
+    }
+}
+
+@inline
+priv fn stop(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, key: str, icon: buk.Icon, text: str, body: |mut ui.View<buk.Msg<Do>>| -> ()) {
+    let style = v.style(ui.Style { bg: .Some(k.t.sheet), radius: buk.RADIUS_SHEET })
+    let g = v.open_col(key, ui.Box { gap: 12.0, style, pad: ui.Insets { left: 20.0, top: 18.0, right: 20.0, bottom: 20.0 } })
+    let top = v.open_row("top", ui.Box { gap: 8.0, align: .Center })
+    buk.icon(mut v, "icon", icon, 18.0, k.t.soft)
+    buk.words_cut(mut v, "text", text, .Text, buk.TEXT_LABEL, k.t.soft)
+    v.end(move top)
+    body(mut v)
+    v.end(move g)
+}
+
+fn State.inputs(s: State) -> (Vec<buk.Row>, Vec<str>) {
+    let rows: Vec<buk.Row> = [buk.Row { text: "The one Windows uses", sub: if find(s.devices.inputs, s.devices.default_in) is .Some(d) { short_name(d.name) } else { "" }, checked: s.saved.input == "" }]
+    let ids: Vec<str> = [""]
+    for i in 0..s.devices.inputs.len() {
+        let d = s.devices.inputs[i]
+        let own = is_cable_end(d.name)
+        rows.push(buk.Row { text: short_name(d.name), checked: d.id == s.saved.input, gap: i == 0, disabled: own, tip: if own { "Other apps take your voice from here" } else { "" } })
+        ids.push(d.id.clone())
+    }
+    (rows, ids)
+}
+
+fn State.outputs(s: State) -> (Vec<buk.Row>, Vec<str>) {
+    let rows: Vec<buk.Row> = []
+    let ids: Vec<str> = []
+    let now = if s.target() is .Some(d) { d.id } else { "" }
+    // The cables first: on a loudspeaker nobody but the user hears it.
+    let first = true
+    for cables in [true, false] {
+        for d in s.devices.outputs {
+            if is_cable(d.name) != cables { continue }
+            rows.push(buk.Row { text: d.name.clone(), sub: if cables { "Other apps can listen to it" } else { "" }, checked: d.id == now, gap: !cables && first && rows.len() > 0 })
+            if !cables { first = false }
+            ids.push(d.id.clone())
+        }
+    }
+    if rows.len() == 0 {
+        rows.push(buk.Row { text: "Nothing found", disabled: true })
+        ids.push("")
+    }
+    (rows, ids)
+}
+
+/// What is left to do before the others hear anything.
+priv fn first_steps(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let cable = s.cable()
+    card(k, mut v, "steps", ui.Box { gap: 4.0, pad: ui.Insets { left: 24.0, top: 18.0, right: 24.0, bottom: 14.0 } }) { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            buk.words_cut(mut v, "text", "First steps", .H3, buk.TEXT_H3, k.t.ink)
+            v.describe_heading()
+            buk.button(k, mut v, "done", buk.Button { icon: .Close, tip: "Close the first steps", kind: .Quiet, small: true, on: .Sheet }, .Welcomed)
+        }
+        step(k, mut v, "cable", cable is .Some(_), "Install the virtual cable", if cable is .Some(_) { "It is there. Your voice goes through it to other apps." } else if s.fetches(.Cable) { fetch_line(s) } else { "It takes your voice to other apps. It is free, from VB-Audio." }) { mut v =>
+            if cable is .None { buk.button(k, mut v, "go", buk.Button { text: if s.fetches(.Cable) { "Installing…" } else { "Install" }, kind: .Main, small: true, disabled: s.fetching is .Some(_) }, .Fetch { what: .Cable }) }
+        }
+        step(k, mut v, "tune", s.saved.preset == "Auto-tuned", "Tune it to your voice", "You talk for a minute, and it sets the filters for you.") { mut v =>
+            buk.button(k, mut v, "go", buk.Button { text: "Tune", small: true, on: .Sheet, disabled: s.microphone() is .None || cable is .None }, .Tune { on: true })
+        }
+        step(k, mut v, "app", false, "Choose it in your app", if cable is .Some(d) { "As the microphone in Discord, OBS or a game, choose “${other_end(d.name)}”." } else { "Discord, OBS or a game then takes the cable as its microphone." }) { mut v =>
+            buk.button(k, mut v, "go", buk.Button { text: "Done", small: true, on: .Sheet, disabled: cable is .None }, .Welcomed)
+        }
+    }
+}
+
+@inline
+priv fn step(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, key: str, done: bool, title: str, text: str, body: |mut ui.View<buk.Msg<Do>>| -> ()) {
+    let g = v.open_row(key, ui.Box { gap: 14.0, align: .Center, min_h: 60.0 })
+    if done { buk.icon(mut v, "icon", .CheckCircle, 22.0, k.t.ink) } else {
+        let ring = v.style(ui.Style { radius: 10.0, border_w: 1.7, border: .Some(k.t.soft) })
+        v.row("ring", ui.Box { w: .Fixed { pt: 22.0 }, justify: .Center }) { mut v => v.rect("icon", ui.Box { w: .Fixed { pt: 19.0 }, h: .Fixed { pt: 19.0 }, style: ring }) }
+    }
+    let words = v.open_col("words", ui.Box { gap: 1.0 })
+    buk.words_cut(mut v, "title", title, .Strong, buk.TEXT_BODY, k.t.ink)
+    buk.words_wrap(mut v, "text", text, .Text, buk.TEXT_LABEL, k.t.soft)
+    v.end(move words)
+    body(mut v)
+    v.end(move g)
+}
+
+fn State.fetches(s: State, what: mic.win.Extra) -> bool { if s.fetching is .Some((w, _)) { w == what } else { false } }
+
+/// How far an installation is.
+fn fetch_line(s: State) -> str {
+    let .Some((_, stage)) = s.fetching else { return "" }
+    match stage {
+        .Fetching { done, total } => {
+            let mb = done / 1000000
+            if total > 0 { "Fetching: $mb of ${total / 1000000} MB" } else { "Fetching: $mb MB" }
+        }
+        .Checking => "Checking that it is the real one"
+        .Installing => "Its own installer is open: finish it there"
+    }
+}

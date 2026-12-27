@@ -1,0 +1,81 @@
+namespace app
+
+/// The screens with a voice on them, and pictures of them.
+impl buk.Tested<Do> for State {
+    fn change(mut s: State, mut k: buk.Kit<Do>, move do: Do, mut _c: ui.Cmds<buk.Msg<Do>>) { update(mut s, mut k, move do) }
+}
+
+/// A PC with a microphone, a cable and speakers, and a voice for the last seconds.
+fn spoken() -> State {
+    let s = State { looked: true, autostart: .Some(true), gpu: .Some(mic.win.Gpu { name: "NVIDIA GeForce RTX 5080", build: "Blackwell" }) }
+    s.devices = mic.win.Devices {
+        inputs: [mic.win.Device { id: "m", name: "Microphone (HyperX QuadCast 2 S)" }, mic.win.Device { id: "w", name: "Microphone (Webcam)" }, mic.win.Device { id: "e", name: "CABLE Output (VB-Audio Virtual Cable)" }]
+        outputs: [mic.win.Device { id: "s", name: "Speakers (Realtek Audio)" }, mic.win.Device { id: "c", name: "CABLE Input (VB-Audio Virtual Cable)" }]
+        default_in: "m", default_out: "s"
+    }
+    s.saved.welcomed = true
+    s.has_presets([Preset { name: "Auto-tuned", chain: [] }, Preset { name: "First", chain: s.saved.chain.clone() }, Preset { name: "Streaming", chain: [] }])
+    s.news.run = .On
+    s.wanted = true
+    s.from = "m"
+    s.to = "c"
+    s.before = -27.0
+    s.after = -14.0
+    s.loud = -9.0
+    for i in 0..PAST {
+        let t = i.to_f32()
+        let talks = std.f32.sin(t * 0.13) > -0.55
+        s.past[i] = if talks { -28.0 + 9.0 * std.f32.sin(t * 1.7) + 6.0 * std.f32.sin(t * 0.61) } else { -46.0 + 2.0 * std.f32.sin(t * 2.3) }
+        s.past_after[i] = if talks { s.past[i] * 0.55 - 2.0 } else { -120.0 }
+    }
+    let level: f32 = -30.0
+    for f in s.saved.chain {
+        level += 3.0
+        s.behind.push(mic.dsp.Behind { id: f.id.clone(), peak: level })
+    }
+    s.light = mic.light.State { there: true, ours: true }
+    s
+}
+
+test "pictures of every screen" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let out = std.sys.Env.var_non_empty("MIC_SHOTS") ?? ""
+        if out != "" {
+            for (w, h, dark, name) in [(1040.0f32, 760.0f32, true, "wide"), (1040.0, 760.0, false, "light"), (780.0, 560.0, true, "small")] {
+                let x = buk.Studio.open(w, h, spoken(), draw, dark, false)?
+                x.sh.font(buk.FACE_APP, "E:/project/Better-Mic-blood/app/fonts/icons.ttf", 0)
+                for (place, key) in [(VOICE, "voice"), (FILTERS, "filters"), (LIGHTS, "lights"), (SETTINGS, "settings")] {
+                    x.s.place = place
+                    if place == LIGHTS {
+                        x.s.saved.look.effect = .Paint
+                        x.s.saved.look.linked = false
+                        x.s.saved.look.bottom = mic.light.Rgb { r: 0x8A, g: 0x3B, b: 0xFF }
+                        x.s.first_painting()
+                    }
+                    x.changed()
+                    x.shot(out, "$name-$key")
+                }
+                x.s.place = VOICE
+                x.s.saved.welcomed = false
+                x.changed()
+                x.shot(out, "$name-first")
+                x.s.tuning = Tuning { stage: .Intro }
+                x.changed()
+                x.shot(out, "$name-tune-intro")
+                x.s.tuning = Tuning { stage: .Record, part: 1 }
+                x.s.now = 6000
+                x.changed()
+                x.shot(out, "$name-tune-talk")
+                x.s.tuning.stage = .Judged
+                x.s.tuning.verdict = .TooQuiet
+                x.changed()
+                x.shot(out, "$name-tune-again")
+                x.s.tuning = Tuning { stage: .Result, playing: x.s.saved.chain.clone() }
+                x.s.name = "Auto-tuned"
+                x.changed()
+                x.shot(out, "$name-tune-result")
+                x.close()
+            }
+        }
+    }
+}

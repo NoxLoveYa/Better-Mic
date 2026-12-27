@@ -1,0 +1,750 @@
+/// What the window knows, and what follows from what the user does. Nothing here touches the PC: what has to happen there
+/// goes into `State.asks`, and `carry_out` does it.
+namespace app
+
+const NAME: str = "Better Mic"
+const VERSION: str = "1.0.0"
+
+/// The places in the bar. The tuning is a screen of its own over them.
+const VOICE: i64 = 0
+const FILTERS: i64 = 1
+const SETTINGS: i64 = 2
+const LIGHTS: i64 = 3
+
+@derive(Eq, Show)
+struct Preset { name: str, chain: Vec<mic.dsp.Filter> }
+
+/// Something to do outside of the window.
+@derive(Eq, Show)
+enum Ask {
+    Start { from: str, to: str }
+    Stop
+    Chain { c: Vec<mic.dsp.Filter> }
+    Listen { on: bool }
+    Mute { on: bool }
+    Tune { on: bool }
+    Light { l: mic.light.Look }
+    KeepPreset { name: str, chain: Vec<mic.dsp.Filter> }
+    DropPreset { name: str }
+    Autostart { on: bool }
+    Fetch { what: mic.win.Extra }
+    Open { what: str }
+}
+
+/// What a control asks for.
+@derive(Eq)
+enum Do {
+    /// Something moved by itself: only a new picture.
+    Look
+    Place { i: i64 }
+    Power { on: bool }
+    Mute
+    Listen
+    Input { id: str }
+    Output { id: str }
+
+    Pick { i: i64 }
+    Turn { i: i64 }
+    Slide { id: str, key: str, to: f32, done: bool }
+    Back { id: str, key: str }
+    Word { id: str, key: str, word: str }
+    Add { i: i64 }
+    Drag { i: i64, by: f32, done: bool }
+    Row { i: i64, row: i64 }
+    Move { by: i64 }
+    Remove
+    Fine
+    Undo
+
+    Presets { row: i64 }
+    Save
+    Ask { what: Asked }
+    Name { t: str }
+    SaveAs
+    DropPreset
+
+    Tune { on: bool }
+    TuneGo
+    TuneAgain
+    TuneNext
+    TuneTone { t: mic.tune.Tone }
+    TuneSave
+
+    Effect { i: i64 }
+    LightNumber { key: str, to: f32, done: bool }
+    LightFlag { key: str, on: bool }
+    Dye { top: bool, d: buk.Dyed }
+    Tool { i: i64 }
+    Brush { colour: u32 }
+    Mirror { on: bool }
+    Stroke { column: i64, row: i64, done: bool }
+    Cell { column: i64, row: i64 }
+    Fill { i: i64 }
+    LightUndo { back: bool }
+
+    Theme { i: i64 }
+    Autostart { on: bool }
+    CloseToTray { on: bool }
+    Fetch { what: mic.win.Extra }
+    Open { what: str }
+    Welcomed
+}
+
+/// The dialog on show.
+@derive(Copy, Eq, Show)
+enum Asked { Nothing, SaveAs, DropPreset, Nvidia, StartAgain }
+
+/// The filters before a change, to go back to.
+@derive(Eq, Show)
+struct Before {
+    chain: Vec<mic.dsp.Filter>
+    preset: str
+    /// A preset the change wrote over (or made, without a chain).
+    file: Option<(str, Option<Vec<mic.dsp.Filter>>)> = .None
+    /// What was changed: the same thing again belongs to the same step.
+    what: str = ""
+}
+
+/// Levels of the last seconds, for the picture of the voice.
+/// Two levels each.
+const PAST: u64 = 120
+const FLOOR: f32 = -60.0
+
+struct State {
+    saved: mic.save.Saved = mic.save.Saved {}
+    /// They changed since they were written.
+    dirty: bool = false
+    asks: Vec<Ask> = []
+    /// Milliseconds of a clock that never goes back.
+    now: u64 = 0
+    place: i64 = VOICE
+    asked: Asked = .Nothing
+
+    news: mic.win.News = mic.win.News {}
+    turn: u64 = 0
+    /// The user wants it to run. It is started again when it stopped by itself and the devices are there.
+    wanted: bool = false
+    /// The devices it was started with.
+    from: str = ""
+    to: str = ""
+    /// Starts still to try, and when: at a login the devices come late.
+    tries: u64 = 0
+    next_try: u64 = 0
+    muted: bool = false
+    listens: bool = false
+    /// Before and after the filters, falling slowly, and the loudest of the last three seconds.
+    before: f32 = -120.0
+    after: f32 = -120.0
+    loud: f32 = -120.0
+    loud_until: u64 = 0
+    past: Vec<f32> = Vec.filled(PAST, -120.0)
+    past_after: Vec<f32> = Vec.filled(PAST, -120.0)
+    /// Those behind each filter, falling slowly.
+    behind: Vec<mic.dsp.Behind> = []
+
+    devices: mic.win.Devices = mic.win.Devices {}
+    /// The devices were looked for once.
+    looked: bool = false
+    nvidia: mic.win.NvState = mic.win.NvState {}
+    gpu: Option<mic.win.Gpu> = .None
+    fetching: Option<(mic.win.Extra, mic.win.Stage)> = .None
+    autostart: Option<bool> = .None
+
+    presets: Vec<Preset> = []
+    /// The filter on show at the right.
+    pick: str = ""
+    fine: bool = false
+    drag: Option<(i64, i64)> = .None
+    past_chains: Vec<Before> = []
+    name: str = ""
+    name_wrong: str = ""
+
+    tuning: Tuning = Tuning {}
+    light: mic.light.State = mic.light.State {}
+    picture: Vec<u8> = Vec.filled(mic.light.PICTURE, 0u8)
+    paint: Paint = Paint {}
+}
+
+/// Whether a device is the end of the virtual cable the voice goes into.
+fn is_cable(name: str) -> bool { std.text.contains(std.text.lower(name), "cable input") }
+/// The end other apps listen to. As a microphone it would hear itself.
+fn is_cable_end(name: str) -> bool { std.text.contains(std.text.lower(name), "cable output") }
+
+fn find(list: [mic.win.Device], id: str) -> Option<mic.win.Device> {
+    for d in list { if d.id == id { return .Some(d.clone()) } }
+    .None
+}
+
+/// The microphone: the chosen one, else the one of Windows, but never the end of the cable by itself.
+fn State.microphone(s: State) -> Option<mic.win.Device> {
+    if find(s.devices.inputs, s.saved.input) is .Some(d) { return .Some(d) }
+    if find(s.devices.inputs, s.devices.default_in) is .Some(d) { if !is_cable_end(d.name) { return .Some(d) } }
+    for d in s.devices.inputs { if !is_cable_end(d.name) { return .Some(d.clone()) } }
+    .None
+}
+
+/// Where the voice goes: the chosen device, else the cable. Without either nothing is chosen: on speakers it would howl.
+fn State.target(s: State) -> Option<mic.win.Device> {
+    if find(s.devices.outputs, s.saved.output) is .Some(d) { return .Some(d) }
+    s.cable()
+}
+
+fn State.cable(s: State) -> Option<mic.win.Device> {
+    for d in s.devices.outputs { if is_cable(d.name) { return .Some(d.clone()) } }
+    .None
+}
+
+/// What to choose in the other app.
+fn other_end(name: str) -> str { if is_cable(name) { std.text.replace(std.text.replace(name, "CABLE Input", "CABLE Output"), "Cable Input", "Cable Output") } else { name.clone() } }
+
+/// What it stopped without and starts again with; "" when all is there.
+fn State.waits_for(s: State) -> str {
+    if !s.wanted || !s.looked || s.from == "" { return "" }
+    if s.saved.input != "" && find(s.devices.inputs, s.saved.input) is .None { return "the microphone" }
+    if s.saved.output != "" && find(s.devices.outputs, s.saved.output) is .None { return "the output" }
+    if s.microphone() is .None { return "a microphone" }
+    ""
+}
+
+fn State.listen(mut s: State, on: bool) {
+    s.listens = on
+    s.asks.push(.Listen { on })
+}
+
+fn State.runs(s: State) -> bool { s.news.run == .On }
+
+fn State.start(mut s: State, mut k: buk.Kit<Do>) {
+    let from = s.microphone()
+    let to = s.target()
+    s.wanted = true
+    if from is .Some(a) { if to is .Some(b) {
+        s.from = a.id.clone()
+        s.to = b.id.clone()
+        s.news.run = .Starting
+        s.asks.push(.Start { from: a.id.clone(), to: b.id.clone() })
+        s.send_chain()
+        s.keep()
+        return
+    } }
+    if s.tries > 0 { return }
+    s.wanted = false
+    s.place = VOICE
+    k.error(if from is .None { "There is no microphone. Plug one in." } else { "Install the virtual cable first, or choose where your voice goes." })
+}
+
+fn State.stop(mut s: State) {
+    s.wanted = false
+    s.tries = 0
+    s.listens = false
+    s.asks.push(.Stop)
+    s.quiet()
+    s.keep()
+}
+
+/// Nothing is heard any more.
+fn State.quiet(mut s: State) {
+    s.before = -120.0
+    s.after = -120.0
+    s.loud = -120.0
+    s.behind = []
+    s.past = Vec.filled(PAST, -120.0)
+    s.past_after = Vec.filled(PAST, -120.0)
+}
+
+fn State.keep(mut s: State) {
+    s.saved.on = s.wanted
+    s.dirty = true
+}
+
+/// The filters go to the engine, unless the tuning has it.
+fn State.send_chain(mut s: State) {
+    let c = if s.tunes() && s.tuning.stage != .Intro { s.tuning.playing.clone() } else { s.saved.chain.clone() }
+    s.asks.push(.Chain { c })
+}
+
+/// Falls by some 25 dB in a second, as fast as an eye can follow.
+priv fn fall(was: f32, now: f32) -> f32 { std.f32.max(now, was - 0.8) }
+
+priv fn push_level(mut all: Vec<f32>, one: f32) {
+    let _ = all.remove(0) ?? 0.0
+    all.push(one)
+}
+
+/// The engine has news. `now` is in milliseconds.
+fn State.hears(mut s: State, mut k: buk.Kit<Do>, news: mic.win.News, now: u64) {
+    let was = s.news.run.clone()
+    s.now = now
+    s.news = news.clone()
+    if news.turn != s.turn {
+        s.turn = news.turn
+        if news.run == .On && s.wanted {
+            s.before = fall(s.before, news.heard.peak)
+            s.after = fall(s.after, news.filtered.peak)
+            if news.filtered.peak >= s.loud || now >= s.loud_until {
+                s.loud = news.filtered.peak
+                s.loud_until = now + 3000
+            }
+            let old = std.mem.take(mut s.behind)
+            for b in news.behind {
+                let was: f32 = -120.0
+                for o in old { if o.id == b.id { was = o.peak } }
+                s.behind.push(mic.dsp.Behind { id: b.id.clone(), peak: fall(was, b.peak) })
+            }
+            if news.turn % 2 == 0 {
+                push_level(mut s.past, news.heard.peak)
+                push_level(mut s.past_after, news.filtered.peak)
+            } else {
+                s.past[PAST - 1] = std.f32.max(s.past[PAST - 1], news.heard.peak)
+                s.past_after[PAST - 1] = std.f32.max(s.past_after[PAST - 1], news.filtered.peak)
+            }
+            s.tune_hears(news)
+        }
+    }
+    if news.run is .Failed { why } {
+        if was is .Failed { .. } {} else {
+            s.quiet()
+            s.listens = false
+            s.tune_lost()
+            if s.tries == 0 { k.error_with(why, "Try again", .Power { on: true }) }
+        }
+    } else if news.run == .On {
+        if was != .On { k.dismiss_error() }
+        s.tries = 0
+    }
+    if news.preview_failure != "" && s.listens {
+        s.listen(false)
+        k.error("The speakers did not open: ${news.preview_failure}")
+    }
+    if s.tries > 0 && s.looked && now >= s.next_try && s.news.run != .On && s.news.run != .Starting {
+        s.tries -= 1
+        s.next_try = now + 3000
+        s.start(mut k)
+    }
+    s.tune_goes()
+}
+
+/// The devices were looked for. The sound follows: to a device that is back, or that is the new one of Windows.
+fn State.finds(mut s: State, mut k: buk.Kit<Do>, d: mic.win.Devices) {
+    let new = !s.looked || s.devices != d
+    s.devices = d.clone()
+    s.looked = true
+    if !new || !s.wanted || s.tries > 0 || s.news.run == .Starting { return }
+    // A chosen device that is gone is waited for: another microphone does not take its place without a word.
+    if s.waits_for() != "" { return }
+    let .Some(a) = s.microphone() else { return }
+    let .Some(b) = s.target() else { return }
+    if a.id == s.from && b.id == s.to && s.runs() { return }
+    s.start(mut k)
+}
+
+// ---- Filters
+
+fn State.at(s: State, id: str) -> i64 {
+    for i in 0..s.saved.chain.len() { if s.saved.chain[i].id == id { return i.to_i64() } }
+    -1
+}
+
+/// The filter on show; -1 when there is none.
+fn State.picked(s: State) -> i64 {
+    let i = s.at(s.pick)
+    if i < 0 && s.saved.chain.len() > 0 { 0 } else { i }
+}
+
+/// Remembers the filters before a change. `what` names what is changed again and again, as a slider is.
+fn State.remember(mut s: State, what: str) {
+    if what != "" && s.past_chains.len() > 0 && s.past_chains[s.past_chains.len() - 1].what == what { return }
+    s.past_chains.push(Before { chain: s.saved.chain.clone(), preset: s.saved.preset.clone(), what: what.clone() })
+    if s.past_chains.len() > 50 { let _ = s.past_chains.remove(0) ?? Before { chain: [], preset: "" } }
+}
+
+fn State.changed(mut s: State) {
+    s.keep()
+    if !s.tunes() { s.send_chain() }
+}
+
+fn State.undo(mut s: State, mut k: buk.Kit<Do>) {
+    if s.tunes() { return }
+    let last = if s.past_chains.len() == 0 { return } else { s.past_chains.remove(s.past_chains.len() - 1) ?? Before { chain: [], preset: "" } }
+    s.saved.chain = last.chain.clone()
+    s.saved.preset = last.preset.clone()
+    if last.file is .Some((name, was)) { if was is .Some(c) { s.put_preset(name, c) } else { s.drop_preset(name) } }
+    k.drop_undo()
+    s.changed()
+}
+
+fn new_id() -> str { "f${std.perf.now_ns()}" }
+
+fn State.add(mut s: State, kind: mic.dsp.Kind) {
+    s.remember("")
+    let f = mic.dsp.Filter.new(kind, new_id())
+    if kind == .Denoise && s.nvidia.there { f.set("method", .Text { t: "nvidia" }) }
+    s.pick = f.id.clone()
+    // The limiter stays the last: what comes after it could be too loud again.
+    let n = s.saved.chain.len()
+    if n > 0 && s.saved.chain[n - 1].kind == .Limiter && kind != .Limiter { s.saved.chain.insert(n - 1, f) ?? () } else { s.saved.chain.push(f) }
+    s.changed()
+}
+
+fn State.remove(mut s: State, mut k: buk.Kit<Do>, i: i64) {
+    if i < 0 || i.to_u64() >= s.saved.chain.len() { return }
+    s.remember("")
+    let f = s.saved.chain.remove(i.to_u64()) ?? mic.dsp.Filter.new(.Gain, "")
+    let n = s.saved.chain.len()
+    s.pick = if n == 0 { "" } else { s.saved.chain[std.num.min(i.to_u64(), n - 1)].id.clone() }
+    k.toast_undo("Removed ${title(f.kind)}", .Undo)
+    s.changed()
+}
+
+fn State.move_to(mut s: State, from: i64, to: i64) {
+    let n = s.saved.chain.len().to_i64()
+    if from < 0 || from >= n || to < 0 || to >= n || from == to { return }
+    s.remember("")
+    let f = s.saved.chain.remove(from.to_u64()) ?? mic.dsp.Filter.new(.Gain, "")
+    s.pick = f.id.clone()
+    s.saved.chain.insert(to.to_u64(), f) ?? ()
+    s.changed()
+}
+
+fn State.set(mut s: State, id: str, key: str, move v: mic.dsp.Value) {
+    let i = s.at(id)
+    if i < 0 { return }
+    let f = s.saved.chain[i.to_u64()].clone()
+    f.set(key, move v)
+    s.saved.chain[i.to_u64()] = f
+    s.changed()
+}
+
+/// The words of a row's menu, in this order.
+const ROW_COPY: i64 = 2
+
+fn State.row(mut s: State, mut k: buk.Kit<Do>, i: i64, row: i64) {
+    match row {
+        0 => s.move_to(i, i - 1)
+        1 => s.move_to(i, i + 1)
+        2 => {
+            s.remember("")
+            let f = s.saved.chain[i.to_u64()].clone()
+            f.id = new_id()
+            s.pick = f.id.clone()
+            s.saved.chain.insert(i.to_u64() + 1, f) ?? ()
+            s.changed()
+        }
+        3 => {
+            s.remember("")
+            let old = s.saved.chain[i.to_u64()].clone()
+            let f = mic.dsp.Filter.new(old.kind, old.id)
+            f.on = old.on
+            if old.kind == .Denoise { f.set("method", .Text { t: old.text("method", "rnnoise") }) }
+            s.saved.chain[i.to_u64()] = f
+            k.toast_undo("${title(old.kind)} is as it was at first", .Undo)
+            s.changed()
+        }
+        _ => s.remove(mut k, i)
+    }
+}
+
+// ---- Presets
+
+fn State.preset(s: State, name: str) -> Option<Preset> {
+    for p in s.presets { if std.text.lower(p.name) == std.text.lower(name) { return .Some(p.clone()) } }
+    .None
+}
+
+/// The filters are not those of the preset any more.
+fn State.preset_changed(s: State) -> bool { if s.preset(s.saved.preset) is .Some(p) { !mic.dsp.same(p.chain, s.saved.chain) } else { false } }
+
+fn State.put_preset(mut s: State, name: str, chain: [mic.dsp.Filter]) {
+    s.drop_preset(name)
+    s.presets.push(Preset { name: name.clone(), chain: chain.to_vec() })
+    s.presets.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
+    s.asks.push(.KeepPreset { name: name.clone(), chain: chain.to_vec() })
+}
+
+fn State.drop_preset(mut s: State, name: str) {
+    let old = std.mem.take(mut s.presets)
+    for p in old { if std.text.lower(p.name) == std.text.lower(name) { s.asks.push(.DropPreset { name: p.name.clone() }) } else { s.presets.push(p.clone()) } }
+}
+
+/// The presets were read. Finds the one the filters are from, when that is not known.
+fn State.has_presets(mut s: State, move all: Vec<Preset>) {
+    s.presets = all
+    if s.preset(s.saved.preset) is .Some(p) { s.saved.preset = p.name.clone() } else { s.saved.preset = "" }
+    if s.saved.preset == "" { for p in s.presets { if s.saved.preset == "" && mic.dsp.same(p.chain, s.saved.chain) { s.saved.preset = p.name.clone() } } }
+}
+
+fn State.load(mut s: State, mut k: buk.Kit<Do>, move chain: Vec<mic.dsp.Filter>, name: str) {
+    s.remember("")
+    // The engine keeps what a filter has learnt when the id stays.
+    let old = s.saved.chain.clone()
+    for i in 0..chain.len() {
+        chain[i].id = "${new_id()}-$i"
+        for o in old {
+            let taken = false
+            for j in 0..i { if chain[j].id == o.id { taken = true } }
+            if !taken && o.kind == chain[i].kind && std.text.starts_with(chain[i].id, "f") && o.id != "" { if chain[i].kind == .Denoise || chain[i].kind == .Dehum { chain[i].id = o.id.clone() } }
+        }
+    }
+    s.pick = ""
+    s.saved.chain = chain
+    s.saved.preset = name.clone()
+    k.toast_undo(if name == "" { "The filters are as they were at first" } else { "Loaded $name" }, .Undo)
+    s.changed()
+}
+
+/// Saves the filters under `name`, over a preset with that name.
+fn State.save_as(mut s: State, mut k: buk.Kit<Do>, name: str, chain: [mic.dsp.Filter]) -> bool {
+    let name = std.text.trim(name).clone()
+    s.name_wrong = if !mic.save.good_name(name) { "Use letters, numbers, spaces, - and _." } else if name.len() > 80 { "Use a shorter name." } else { "" }
+    if s.name_wrong != "" { return false }
+    let was: Option<Vec<mic.dsp.Filter>> = if s.preset(name) is .Some(p) { .Some(p.chain.clone()) } else { .None }
+    s.past_chains.push(Before { chain: s.saved.chain.clone(), preset: s.saved.preset.clone(), file: .Some((name.clone(), was.clone())) })
+    s.put_preset(name, chain)
+    s.saved.chain = chain.to_vec()
+    s.saved.preset = name.clone()
+    s.keep()
+    if was is .Some(_) { k.toast_undo("Saved over $name", .Undo) } else { k.toast("Saved $name") }
+    true
+}
+
+/// The rows of the menu of the presets: first those there are.
+fn State.preset_row(mut s: State, mut k: buk.Kit<Do>, row: i64) {
+    let n = s.presets.len().to_i64()
+    if row < n {
+        let p = s.presets[row.to_u64()].clone()
+        s.load(mut k, p.chain, p.name)
+        return
+    }
+    match row - n {
+        0 => {
+            let name = s.saved.preset.clone()
+            let chain = s.saved.chain.clone()
+            if name != "" { let _ = s.save_as(mut k, name, chain) }
+        }
+        1 => {
+            s.name = ""
+            s.name_wrong = ""
+            s.asked = .SaveAs
+        }
+        2 => { s.asked = .DropPreset }
+        _ => s.load(mut k, mic.save.first_chain(), "")
+    }
+}
+
+// ---- All that a control asks for
+
+fn update(mut s: State, mut k: buk.Kit<Do>, move m: Do) {
+    match move m {
+        .Look => {}
+        .Place { i } => {
+            s.tune_ends()
+            s.place = i
+        }
+        .Power { on } => if on { s.start(mut k) } else { s.stop() }
+        .Mute => {
+            s.muted = !s.muted
+            s.asks.push(.Mute { on: s.muted })
+        }
+        .Listen => {
+            let on = !s.listens
+            s.listen(on)
+        }
+        .Input { id } => {
+            s.saved.input = move id
+            s.keep()
+            if s.wanted { s.start(mut k) }
+        }
+        .Output { id } => {
+            s.saved.output = move id
+            s.keep()
+            if s.wanted { s.start(mut k) }
+        }
+
+        .Pick { i } => if i >= 0 && i.to_u64() < s.saved.chain.len() { s.pick = s.saved.chain[i.to_u64()].id.clone() }
+        .Turn { i } => {
+            s.remember("")
+            let f = s.saved.chain[i.to_u64()].clone()
+            f.on = !f.on
+            s.saved.chain[i.to_u64()] = f
+            s.changed()
+        }
+        .Slide { id, key, to, done } => {
+            let i = s.at(id)
+            if i < 0 { return }
+            for r in s.saved.chain[i.to_u64()].kind.ranges() {
+                if r.key != key { continue }
+                let fit = r.fit(to.to_f64())
+                if fit != s.saved.chain[i.to_u64()].number(key, r.start) {
+                    s.remember("$id $key")
+                    s.set(id, key, .Number { n: fit })
+                }
+            }
+            if done && s.past_chains.len() > 0 { s.past_chains[s.past_chains.len() - 1].what = "" }
+        }
+        .Back { id, key } => {
+            let i = s.at(id)
+            if i < 0 { return }
+            for r in s.saved.chain[i.to_u64()].kind.ranges() {
+                if r.key == key {
+                    s.remember("")
+                    s.set(id, key, .Number { n: r.start })
+                }
+            }
+        }
+        .Word { id, key, word } => {
+            if word == "nvidia" && !s.nvidia.there {
+                s.asked = .Nvidia
+                return
+            }
+            s.remember("")
+            s.set(id, key, .Text { t: move word })
+        }
+        .Add { i } => s.add(MENU[i.to_u64()])
+        .Drag { i, by, done } => {
+            let n = s.saved.chain.len().to_i64()
+            let to = std.num.max(0, std.num.min(n - 1, i + std.f32.round(by / ROW).to_i64()))
+            s.drag = if done { .None } else { .Some((i, to)) }
+            if done { s.move_to(i, to) }
+        }
+        .Row { i, row } => s.row(mut k, i, row)
+        .Move { by } => {
+            let i = s.picked()
+            s.move_to(i, i + by)
+        }
+        .Remove => {
+            let i = s.picked()
+            s.remove(mut k, i)
+        }
+        .Fine => { s.fine = !s.fine }
+        .Undo => s.undo(mut k)
+
+        .Presets { row } => s.preset_row(mut k, row)
+        .Save => {
+            if s.tunes() { return }
+            let n = s.presets.len().to_i64()
+            s.preset_row(mut k, if s.saved.preset == "" { n + 1 } else { n })
+        }
+        .Ask { what } => {
+            // Whoever closes the question about NVIDIA has answered it.
+            if s.asked == .Nvidia && what == .Nothing {
+                s.saved.nvidia_asked = true
+                s.keep()
+            }
+            s.asked = what
+        }
+        .Name { t } => {
+            s.name = move t
+            s.name_wrong = ""
+        }
+        .SaveAs => {
+            let name = s.name.clone()
+            let chain = s.saved.chain.clone()
+            if s.save_as(mut k, name, chain) { s.asked = .Nothing }
+        }
+        .DropPreset => {
+            s.asked = .Nothing
+            let name = s.saved.preset.clone()
+            if s.preset(name) is .Some(p) {
+                s.past_chains.push(Before { chain: s.saved.chain.clone(), preset: name.clone(), file: .Some((name.clone(), .Some(p.chain.clone()))) })
+                s.drop_preset(name)
+                s.saved.preset = ""
+                s.keep()
+                k.toast_undo("Deleted $name", .Undo)
+            }
+        }
+
+        .Tune { on } => if on { s.tune_opens() } else { s.tune_ends() }
+        .TuneGo => s.tune_starts(mut k)
+        .TuneAgain => s.tune_part()
+        .TuneNext => s.tune_next()
+        .TuneTone { t } => s.tune_tone(t)
+        .TuneSave => s.tune_saves(mut k)
+
+        .Effect { i } => {
+            s.lights_remember("")
+            s.saved.look.effect = mic.light.EFFECTS[i.to_u64()]
+            s.paint.last = .None
+            if s.saved.look.effect == .Paint { s.first_painting() }
+            s.lit()
+        }
+        .LightNumber { key, to, done } => {
+            s.lights_remember(key)
+            let n = std.f32.round(to).to_u64()
+            if key == "speed" { s.saved.look.speed = n } else { s.saved.look.brightness = n }
+            s.lit()
+            if done { s.paint.what = "" }
+        }
+        .LightFlag { key, on } => {
+            s.lights_remember("")
+            match key {
+                "voice" => { s.saved.look.voice = on }
+                "muted" => { s.saved.look.red_when_muted = on }
+                _ => {
+                    s.saved.look.linked = on
+                    if on { s.saved.look.bottom = s.saved.look.top }
+                }
+            }
+            s.lit()
+        }
+        .Dye { top, d } => s.dye(top, d)
+        .Tool { i } => { s.paint.tool = i }
+        .Brush { colour } => {
+            s.paint.colour = colour
+            if s.paint.tool != BRUSH { s.paint.tool = BRUSH }
+        }
+        .Mirror { on } => { s.paint.mirror = on }
+        .Stroke { column, row, done } => s.stroke(column, row, done)
+        .Cell { column, row } => {
+            s.paint.column = (column + 12) % 12
+            s.paint.row = std.num.max(0i64, std.num.min(8, row))
+        }
+        .Fill { i } => s.fill(i)
+        .LightUndo { back } => s.lights_undo(back)
+
+        .Theme { i } => {
+            s.saved.theme = i
+            s.keep()
+            if i == 0 { k.follow_system() } else { k.want_dark(i == 2) }
+        }
+        .Autostart { on } => s.asks.push(.Autostart { on })
+        .CloseToTray { on } => {
+            s.saved.close_to_tray = on
+            s.keep()
+        }
+        .Fetch { what } => {
+            if s.asked == .Nvidia {
+                s.asked = .Nothing
+                s.saved.nvidia_asked = true
+                s.keep()
+            }
+            if s.fetching is .None {
+                s.fetching = .Some((what, .Fetching { done: 0, total: 0 }))
+                s.asks.push(.Fetch { what })
+            }
+        }
+        .Open { what } => s.asks.push(.Open { what: move what })
+        .Welcomed => {
+            s.saved.welcomed = true
+            s.keep()
+        }
+    }
+}
+
+/// An installer has ended; `why` is empty when it went well.
+fn State.fetched(mut s: State, mut k: buk.Kit<Do>, why: str) {
+    let .Some((what, _)) = s.fetching else { return }
+    s.fetching = .None
+    if why != "" {
+        k.error_with(why, "Try again", .Fetch { what })
+        return
+    }
+    if what == .Cable { s.asked = .StartAgain } else {
+        k.toast("NVIDIA is ready")
+        // The user wanted it: the noise remover uses it now.
+        for i in 0..s.saved.chain.len() { if s.saved.chain[i].kind == .Denoise {
+            let id = s.saved.chain[i].id.clone()
+            s.remember("")
+            s.set(id, "method", .Text { t: "nvidia" })
+            return
+        } }
+    }
+}

@@ -26,6 +26,8 @@ pub struct Saved {
     pub theme: i64 = 0
     /// The first steps were gone through or closed. New in 1.0.
     pub welcomed: bool = false
+    /// It ran when the app was closed, and runs again when that is opened. New in 1.0.
+    pub on: bool = false
 }
 
 /// The chain of a new installation: the preset "Fifine" of the versions before.
@@ -67,7 +69,7 @@ pub fn Saved.read(words: str) -> Option<Saved> {
     let s = Saved {
         input: text(v, "input"), output: text(v, "output"), chain: mic.dsp.read_chain(chain, "saved", true)
         close_to_tray: yes(v, "closeToTray"), autostart_done: yes(v, "autostartDefaulted")
-        nvidia_asked: yes(v, "nvidiaPromptDismissed"), preset: text(v, "activePreset"), welcomed: yes(v, "welcomed")
+        nvidia_asked: yes(v, "nvidiaPromptDismissed"), preset: text(v, "activePreset"), welcomed: yes(v, "welcomed"), on: yes(v, "running")
     }
     if v.get_view("quadcast") is .Some(q) { s.look = mic.light.Look.read(q) }
     if v.get_view("theme") is .Some(t) { s.theme = match t.as_str() ?? "" { "light" => 1, "dark" => 2, _ => 0 } }
@@ -77,11 +79,11 @@ pub fn Saved.read(words: str) -> Option<Saved> {
 pub fn Saved.words(s: Saved) -> str {
     let theme = if s.theme == 1 { "light" } else if s.theme == 2 { "dark" } else { "system" }
     std.json.encode(mic.dsp.object(
-        ["input", "output", "chain", "closeToTray", "autostartDefaulted", "nvidiaPromptDismissed", "activePreset", "quadcast", "theme", "welcomed"]
+        ["input", "output", "chain", "closeToTray", "autostartDefaulted", "nvidiaPromptDismissed", "activePreset", "quadcast", "theme", "welcomed", "running"]
         [
             or_null(s.input), or_null(s.output), mic.dsp.chain_json(s.chain), .Bool { value: s.close_to_tray }
             .Bool { value: s.autostart_done }, .Bool { value: s.nvidia_asked }, or_null(s.preset), s.look.json()
-            .Str { value: theme }, .Bool { value: s.welcomed }
+            .Str { value: theme }, .Bool { value: s.welcomed }, .Bool { value: s.on }
         ],
     ))
 }

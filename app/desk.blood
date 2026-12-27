@@ -1,0 +1,145 @@
+/// What works beside the window: a thread that looks for devices, and one that installs what is missing.
+///
+/// Neither touches the state of the window. They write what they found on a desk of their own and wake the window, which
+/// reads it in its next turn.
+namespace app
+
+priv struct Seen {
+    devices: Option<mic.win.Devices> = .None
+    /// Looked for once: it does not change while the app runs.
+    gpu: Option<Option<mic.win.Gpu>> = .None
+    quit: bool = false
+}
+
+/// Looks for devices every two seconds. Closed with `Watch.close`.
+linear struct Watch {
+    seen: std.sync.Shared<std.sync.Mutex<Seen>>
+    wake: u64
+    thread: Option<std.sys.Thread<()>>
+}
+
+priv linear struct WatchJob { seen: std.sync.Shared<std.sync.Mutex<Seen>>, wake: u64, root: str }
+
+fn Watch.open(root: str) -> Watch needs { mic.win.Win, mic.win.Call, buk.desktop.Sys, std.sys.Threads } {
+    let seen = std.sync.Shared.new_mutex<Seen>(Seen {})
+    let wake = mic.win.Win.event(0, 0, 0, 0)
+    let job = WatchJob { seen: seen.share(), wake, root: root.clone() }
+    let thread: Option<std.sys.Thread<()>> = match std.sys.Thread.spawn(move job, std.sys.Thread.Options { name: .Some("mic-devices") }, { move j => watch(move j) }) {
+        .Ok(t) => .Some(move t)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let WatchJob { seen, .. } = move arg
+            std.sync.Shared.release_mutex(move seen)
+            .None
+        }
+    }
+    Watch { seen: move seen, wake, thread: move thread }
+}
+
+priv fn watch(move j: WatchJob) needs { mic.win.Win, mic.win.Call, buk.desktop.Sys } {
+    let WatchJob { seen, wake, root } = move j
+    let last: Option<mic.win.Devices> = .None
+    while true {
+        // A device that comes or goes right now can make this fail: the next look tells more.
+        let now: Option<mic.win.Devices> = try { .Some(mic.win.devices()?) } catch { _ => .None }
+        if now is .Some(d) {
+            if last != .Some(d.clone()) {
+                seen.with_mutex { mut s => s.devices = .Some(d.clone()) }
+                buk.desktop.wake()
+                let first = last is .None
+                last = .Some(d.clone())
+                if first {
+                    let g = mic.win.gpu(root)
+                    seen.with_mutex { mut s => s.gpu = .Some(g.clone()) }
+                    buk.desktop.wake()
+                }
+            }
+        }
+        let _ = mic.win.Win.wait(wake, 2000)
+        let quit = seen.with_mutex { mut s => s.quit }
+        if quit { break }
+    }
+    std.sync.Shared.release_mutex(move seen)
+}
+
+/// What was found since the last time.
+fn Watch.take(w: Watch) -> (Option<mic.win.Devices>, Option<Option<mic.win.Gpu>>) {
+    w.seen.with_mutex { mut s => (std.mem.replace(mut s.devices, .None), std.mem.replace(mut s.gpu, .None)) }
+}
+
+/// Looks at once, not only when the two seconds are over.
+fn Watch.hurry(w: Watch) needs { mic.win.Win } { let _ = mic.win.Win.set_event(w.wake) }
+
+fn Watch.close(move w: Watch) needs { mic.win.Win } {
+    let Watch { seen, wake, thread } = move w
+    seen.with_mutex { mut s => s.quit = true }
+    let _ = mic.win.Win.set_event(wake)
+    if move thread is .Some(t) { std.sys.Thread.join(move t) }
+    std.sync.Shared.release_mutex(move seen)
+    let _ = mic.win.Win.close(wake)
+}
+
+// ---- Installing
+
+priv struct Told {
+    stage: Option<mic.win.Stage> = .None
+    /// It has ended; the text says why it failed, or is empty.
+    end: Option<str> = .None
+}
+
+/// Installs one thing at a time, in a thread that lives as long as that.
+linear struct Fetcher {
+    told: std.sync.Shared<std.sync.Mutex<Told>>
+    thread: Option<std.sys.Thread<()>>
+}
+
+priv linear struct FetchJob { told: std.sync.Shared<std.sync.Mutex<Told>>, root: str, what: mic.win.Extra, build: str }
+
+fn Fetcher.new() -> Fetcher { Fetcher { told: std.sync.Shared.new_mutex<Told>(Told {}), thread: .None } }
+
+fn Fetcher.start(mut f: Fetcher, root: str, what: mic.win.Extra, build: str) needs { mic.win.Win, buk.desktop.Sys, std.sys.Threads } {
+    if f.thread is .Some(_) { return }
+    f.told.with_mutex { mut t => t = Told {} }
+    let job = FetchJob { told: f.told.share(), root: root.clone(), what, build: build.clone() }
+    match std.sys.Thread.spawn(move job, std.sys.Thread.Options { name: .Some("mic-install") }, { move j => fetch(move j) }) {
+        .Ok(t) => if move std.mem.replace(mut f.thread, .Some(move t)) is .Some(old) { std.sys.Thread.join(move old) }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let FetchJob { told, .. } = move arg
+            told.with_mutex { mut t => t.end = .Some("Windows did not let it start.") }
+            std.sync.Shared.release_mutex(move told)
+        }
+    }
+}
+
+priv fn fetch(move j: FetchJob) needs { mic.win.Win, buk.desktop.Sys } {
+    let FetchJob { told, root, what, build } = move j
+    let end = try {
+        mic.win.install(root, what, build, false, { stage =>
+            told.with_mutex { mut t => t.stage = .Some(stage) }
+            buk.desktop.wake()
+        })?
+        ""
+    } catch { mic.win.Refused { why } => why }
+    told.with_mutex { mut t => t.end = .Some(end.clone()) }
+    std.sync.Shared.release_mutex(move told)
+    buk.desktop.wake()
+}
+
+/// How far it is, and how it ended, since the last time.
+fn Fetcher.take(mut f: Fetcher) -> (Option<mic.win.Stage>, Option<str>) {
+    let (stage, end) = f.told.with_mutex { mut t => (std.mem.replace(mut t.stage, .None), std.mem.replace(mut t.end, .None)) }
+    if end is .Some(_) { if move std.mem.replace(mut f.thread, .None) is .Some(t) { std.sys.Thread.join(move t) } }
+    (stage, end)
+}
+
+/// An installer that is still open belongs to the user: the app ends without waiting for it.
+fn Fetcher.close(move f: Fetcher) needs { mic.win.Win } {
+    let Fetcher { told, thread } = move f
+    let busy = told.with_mutex { mut t => t.end is .None }
+    if move thread is .Some(t) {
+        if busy { mic.win.Win.leave(0) }
+        std.sys.Thread.join(move t)
+    }
+    std.sync.Shared.release_mutex(move told)
+}

@@ -1,0 +1,189 @@
+/// The filters: their order at the left, the chosen one at the right.
+namespace app
+
+/// The height of a row, and how far a dragged one has to go for the next place.
+const ROW: f32 = 60.0
+
+fn left_width(k: buk.Kit<Do>) -> f32 { if k.t.narrow { 288.0 } else { 344.0 } }
+
+fn filters_screen(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    buk.screen(k, mut v, "filters", buk.Screen { save: .Some(.Save) }) { mut v =>
+        let head: buk.Head<Do> = buk.Head { page: true, title: "Filters", sub: if k.t.narrow { "They work from top to bottom." } else { "Your voice goes through them from top to bottom." } }
+        buk.head(k, mut v, head) { mut v =>
+            let named = s.saved.preset != ""
+            buk.menu_button(k, mut v, "presets", buk.Button { text: if !named { "Presets" } else if s.preset_changed() { "${s.saved.preset}, changed" } else { s.saved.preset.clone() }, icon: .Bookmark, icon_after: .ChevronDown, most: 230.0 },
+                buk.Menu { rows: s.preset_rows(), name: "Presets", align_right: true }, { row => .Presets { row } })
+            buk.button(k, mut v, "tune", buk.Button { text: if k.t.narrow { "" } else { "Tune" }, icon: own_icon(TUNE), tip: "Set them to your voice" }, .Tune { on: true })
+            buk.menu_button(k, mut v, "add", buk.Button { text: "Add", icon: .Plus, kind: .Main }, buk.Menu { rows: add_rows(), name: "Add a filter", align_right: true, most: 460.0 }, { i => .Add { i } })
+        }
+        if s.saved.chain.len() == 0 {
+            buk.empty(k, mut v, "empty", buk.Empty { title: "No filters", text: "Others hear your microphone as it is.", main: .Some(("Tune to my voice", .Tune { on: true })) })
+        } else {
+            v.row("both", ui.Box { h: .Fill, gap: 24.0, pad: ui.Insets { left: k.t.gutter - 12.0, top: 0.0, right: k.t.gutter, bottom: 20.0 } }) { mut v =>
+                v.col("left", ui.Box { w: .Fixed { pt: left_width(k) }, h: .Fill }) { mut v => rows(s, k, mut v) }
+                v.key(.Up, ui.Mods { opt: true }, .App(.Move { by: -1 }))
+                v.key(.Down, ui.Mods { opt: true }, .App(.Move { by: 1 }))
+                detail(s, k, mut v)
+            }
+        }
+        if !k.asking() { v.key(.Char { ch: 0x7A }, ui.Mods { cmd: true }, .App(.Undo)) }
+    }
+}
+
+fn State.preset_rows(s: State) -> Vec<buk.Row> {
+    let out: Vec<buk.Row> = []
+    for p in s.presets { out.push(buk.Row { text: p.name.clone(), checked: p.name == s.saved.preset }) }
+    let named = s.saved.preset != ""
+    out.push(buk.Row { text: if named { "Save ${s.saved.preset}" } else { "Save" }, keys: "Ctrl+S", gap: true, disabled: !named || !s.preset_changed(), tip: if !named { "Save them as a new preset first" } else { "Nothing has changed" } })
+    out.push(buk.Row { text: "Save as a new preset…" })
+    out.push(buk.Row { text: if named { "Delete ${s.saved.preset}…" } else { "Delete…" }, disabled: !named, tip: if named { "" } else { "Choose a preset first" } })
+    out.push(buk.Row { text: "Go back to the first filters", gap: true })
+    out
+}
+
+priv fn add_rows() -> Vec<buk.Row> {
+    let out: Vec<buk.Row> = []
+    for kind in MENU { out.push(buk.Row { text: title(kind), sub: about(kind) }) }
+    out
+}
+
+fn State.row_menu(s: State, i: i64) -> buk.Menu {
+    buk.Menu { name: "This filter", rows: [
+        buk.Row { text: "Move up", keys: "Alt+Up", disabled: i == 0 }
+        buk.Row { text: "Move down", keys: "Alt+Down", disabled: i + 1 >= s.saved.chain.len().to_i64() }
+        buk.Row { text: "Duplicate" }
+        buk.Row { text: "Reset" }
+        buk.Row { text: "Remove", keys: "Del", gap: true }
+    ] }
+}
+
+priv fn rows(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let n = s.saved.chain.len()
+    let chosen = s.picked()
+    let width = left_width(k)
+    buk.list(k, mut v, "rows", buk.List { name: "Filters", count: n, row_height: ROW, current: chosen, has_menu: true, keep: true }, { _i => false }, { i, _pressed => .Pick { i } }, { i =>
+        let f = s.saved.chain[i.to_u64()]
+        buk.ListRow { name: "${i + 1}. ${title(f.kind)}, ${if f.on { summary(f) } else { "off" }}" }
+    }) { move look, mut v =>
+        let i = look.index
+        let f = s.saved.chain[i.to_u64()]
+        if s.drag is .Some((from, to)) { if i == to && to != from {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: if to > from { ROW - 3.0 } else { -2.0 }, w: width, h: 2.0 }, fill: k.t.ink, radius: 1.0 })
+        } }
+        let held = if s.drag is .Some((from, _)) { from == i } else { false }
+        v.row("grip", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v => buk.icon(mut v, "icon", own_icon(GRIP), 20.0, if held { k.t.ink } else { k.t.soft }) }
+        v.on_drag { e =>
+            let done = e.kind is .End || e.kind is .Cancel
+            .Some(.App(.Drag { i, by: if e.kind is .Cancel { 0.0 } else { e.dy }, done }))
+        }
+        let ink = if f.on { k.t.ink } else { k.t.soft }
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            buk.words_cut(mut v, "name", title(f.kind), .Strong, buk.TEXT_BODY, ink)
+            buk.words_cut(mut v, "line", if f.on { summary(f) } else { "Off" }, .Text, buk.TEXT_LABEL, k.t.soft)
+        }
+        if f.on && s.runs() && !k.t.narrow {
+            let level: f32 = -120.0
+            for b in s.behind { if b.id == f.id { level = b.peak } }
+            v.row("level", ui.Box { w: .Fixed { pt: 44.0 } }) { mut v => meter(k, mut v, "meter", Meter { name: "Level behind it", level, ink: k.t.soft, high: 4.0 }) }
+        }
+        buk.switch(k, mut v, "on", buk.Switch { name: "${title(f.kind)} is on", checked: f.on }, { _on => .Turn { i } })
+    }
+    v.on_key(.Delete, ui.Mods {}, .App(.Remove))
+    buk.list_menu(k, mut v, { i => s.row_menu(i) }, { i, row => .Row { i, row } })
+}
+
+priv fn detail(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let i = s.picked()
+    let f = s.saved.chain[i.to_u64()]
+    let inner = k.page_width() + 12.0 - left_width(k) - 24.0 - 48.0
+    let style = v.style(ui.Style { bg: .Some(k.t.sheet), radius: buk.RADIUS_SHEET, clip_children: true })
+    v.col("detail", ui.Box { h: .Fill, style }) { mut v =>
+        // Each filter has a place of its own to scroll to.
+        buk.scroll(k, mut v, f.id, buk.Scroll { on: .Sheet, gap: 18.0, pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 24.0 } }) { mut v =>
+            v.row("top", ui.Box { gap: 14.0, align: .Start }) { mut v =>
+                v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+                    buk.h2(k, mut v, "title", title(f.kind))
+                    buk.words_wrap(mut v, "about", about(f.kind), .Text, buk.TEXT_BODY, k.t.soft)
+                }
+                buk.menu_button(k, mut v, "more", buk.Button { icon: .Dots, tip: "More", kind: .Quiet, on: .Sheet }, { let m = s.row_menu(i); m.align_right = true; m }, { row => .Row { i, row } })
+            }
+            if has_curve(f.kind) { v.col("picture", ui.Box {}) { mut v => curve(s, k, mut v, f, inner) } }
+            if f.kind == .Denoise { cleaner(s, k, mut v, f) }
+            if f.kind == .Dehum { mains(k, mut v, f) }
+            let fine: u64 = 0
+            for r in shown_ranges(f.kind) { if label_of(f.kind, r.key).fine { fine += 1 } else { number_row(k, mut v, f, r) } }
+            if fine > 0 {
+                v.row("fine", ui.Box { w: .Hug }) { mut v => buk.button(k, mut v, "button", buk.Button { text: "Fine-tune", icon_after: if s.fine { .Up } else { .ChevronDown }, kind: .Quiet, on: .Sheet }, .Fine) }
+                if s.fine { for r in shown_ranges(f.kind) { if label_of(f.kind, r.key).fine { number_row(k, mut v, f, r) } } }
+            }
+        }
+    }
+}
+
+/// A number: what it is called and is now, a slider, and what it does.
+priv fn number_row(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, f: mic.dsp.Filter, r: mic.dsp.Range) {
+    let l = label_of(f.kind, r.key)
+    let now = f.number(r.key, r.start)
+    let said = value_text(r.key, now)
+    let (id, key) = (f.id.clone(), r.key.clone())
+    v.col(r.key, ui.Box {}) { mut v =>
+        v.row("words", ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
+            buk.words_cut(mut v, "name", l.name, .Strong, buk.TEXT_BODY, k.t.ink)
+            if std.f64.abs(now - r.start) > r.step / 2.0 { buk.button(k, mut v, "back", buk.Button { icon: .Undo, tip: "Back to ${value_text(r.key, r.start)}", kind: .Quiet, small: true, on: .Sheet }, .Back { id: id.clone(), key: key.clone() }) }
+            buk.words_right(mut v, "now", said, .Text, buk.TEXT_BODY, k.t.ink, 72.0)
+        }
+        buk.slider(k, mut v, "slider", buk.Slider { value: now.to_f32(), min: r.low.to_f32(), max: r.high.to_f32(), step: r.step.to_f32(), name: l.name.clone(), said: said.clone() }, { e => .Slide { id: id.clone(), key: key.clone(), to: e.value, done: e.done } })
+        buk.words_wrap(mut v, "line", l.line, .Text, buk.TEXT_LABEL, k.t.soft)
+    }
+}
+
+/// Who takes the noise out, and how much of it.
+priv fn cleaner(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, f: mic.dsp.Filter) {
+    let nvidia = f.text("method", "rnnoise") == "nvidia"
+    let id = f.id.clone()
+    v.col("cleaner", ui.Box { gap: 14.0 }) { mut v =>
+        v.col("levels", ui.Box { gap: 8.0 }) { mut v =>
+            pair(k, mut v, "before", "Before", s.level_before(f.id), k.t.soft)
+            let after: f32 = -120.0
+            for b in s.behind { if b.id == f.id { after = b.peak } }
+            pair(k, mut v, "after", "After", after, k.t.ink)
+        }
+        v.row("who", ui.Box { w: .Hug }) { mut v =>
+            buk.segments(k, mut v, "method", buk.Segments { name: "Who takes the noise out", current: if nvidia { 1 } else { 0 }, on: .Sheet }, [buk.Choice { text: "RNNoise" }, buk.Choice { text: "NVIDIA" }],
+                { i => .Word { id: id.clone(), key: "method", word: if i == 1 { "nvidia" } else { "rnnoise" } } })
+        }
+        let best = "Works on your graphics card, and takes out more."
+        let trouble = nvidia && (s.news.cleaner is .Refused { .. } || !s.nvidia.there)
+        let line = if !nvidia { "Works on every PC and takes next to no power." } else {
+            match s.news.cleaner {
+                .Loading => "NVIDIA is loading. Until then RNNoise does it."
+                .Refused { why } => "RNNoise does it, because NVIDIA could not: $why"
+                .Nvidia => best
+                .Own => if s.nvidia.there { best } else { "NVIDIA is not installed. RNNoise does it." }
+            }
+        }
+        v.row("line", ui.Box { gap: 8.0, align: .Start }) { mut v =>
+            if trouble { buk.icon(mut v, "icon", .Alert, 16.0, k.t.ink) }
+            buk.words_wrap(mut v, "text", line, .Text, buk.TEXT_LABEL, if trouble { k.t.ink } else { k.t.soft })
+        }
+    }
+}
+
+fn pair(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, key: str, text: str, level: f32, ink: ui.Color) {
+    v.row(key, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed { pt: 48.0 } }) { mut v => buk.words_cut(mut v, "text", text, .Text, buk.TEXT_LABEL, k.t.soft) }
+        meter(k, mut v, "meter", Meter { name: text.clone(), level, ink, high: 8.0 })
+    }
+}
+
+priv fn mains(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, f: mic.dsp.Filter) {
+    let now = f.text("frequency", "auto")
+    let id = f.id.clone()
+    v.col("mains", ui.Box { gap: 8.0 }) { mut v =>
+        v.row("row", ui.Box { w: .Hug }) { mut v =>
+            buk.segments(k, mut v, "hz", buk.Segments { name: "The mains", current: if now == "50" { 1 } else if now == "60" { 2 } else { 0 }, on: .Sheet }, [buk.Choice { text: "Find out" }, buk.Choice { text: "50 Hz" }, buk.Choice { text: "60 Hz" }],
+                { i => .Word { id: id.clone(), key: "frequency", word: if i == 1 { "50" } else if i == 2 { "60" } else { "auto" } } })
+        }
+        buk.label(k, mut v, "line", "50 Hz in Europe and most of the world, 60 Hz in North America.")
+    }
+}

@@ -1,0 +1,145 @@
+/// The tuning: the user is silent, talks, whispers, shouts and types, and gets filters that fit. What was there before comes
+/// back however it ends, unless the result is kept.
+namespace app
+
+const COUNT: u64 = 3000
+/// "Got it." stands this long before the next part begins.
+const PRAISE: u64 = 1200
+
+@derive(Copy, Eq, Show)
+enum Stage {
+    Closed
+    Intro
+    /// The sound starts first.
+    Waiting
+    Count, Record, Judged
+    Result
+    /// The sound stopped on the way.
+    Lost
+}
+
+struct Tuning {
+    stage: Stage = .Closed
+    /// The part it is at, 0 to 4.
+    part: u64 = 0
+    /// When the stage began, in `State.now`.
+    since: u64 = 0
+    ticks: Vec<mic.tune.Tick> = []
+    heard: mic.tune.Heard = mic.tune.Heard {}
+    verdict: mic.tune.Verdict = .Good
+    tuner: mic.tune.Tuner = mic.tune.Tuner { nvidia: false, own: [] }
+    tone: mic.tune.Tone = .Balanced
+    /// What the engine has meanwhile.
+    playing: Vec<mic.dsp.Filter> = []
+    /// It started the sound itself, and ends it again.
+    started: bool = false
+    listened: bool = false
+}
+
+fn State.tunes(s: State) -> bool { s.tuning.stage != .Closed }
+fn State.measures(s: State) -> bool { s.tuning.stage == .Count || s.tuning.stage == .Record || s.tuning.stage == .Judged }
+fn Tuning.what(t: Tuning) -> mic.tune.Part { mic.tune.PARTS[t.part] }
+/// 0 to 1 of the recording.
+fn State.recorded(s: State) -> f32 {
+    if s.tuning.stage == .Judged { return 1.0 }
+    if s.tuning.stage != .Record { return 0.0 }
+    std.f32.min(1.0, (s.now - s.tuning.since).to_f32() / (s.tuning.what().seconds() * 1000.0))
+}
+
+fn State.tune_opens(mut s: State) {
+    if s.tunes() { return }
+    s.tuning = Tuning { stage: .Intro }
+}
+
+fn State.tune_starts(mut s: State, mut k: buk.Kit<Do>) {
+    if s.tuning.stage != .Intro { return }
+    s.tuning.tuner = mic.tune.Tuner.new(s.saved.chain, s.nvidia.there)
+    s.tuning.playing = s.tuning.tuner.listening()
+    s.tuning.listened = s.listens
+    // First of all, so that nobody hears the shout.
+    s.asks.push(.Tune { on: true })
+    if s.listens { s.listen(false) }
+    if s.runs() { s.send_chain() } else {
+        s.tuning.started = !s.wanted
+        s.start(mut k)
+        if !s.wanted {
+            s.asks.push(.Tune { on: false })
+            s.tuning = Tuning {}
+            return
+        }
+    }
+    s.tuning.stage = .Waiting
+}
+
+fn State.tune_part(mut s: State) {
+    s.tuning.stage = .Count
+    s.tuning.since = s.now
+    s.tuning.ticks = []
+}
+
+fn State.tune_hears(mut s: State, n: mic.win.News) {
+    if s.tuning.stage == .Record { s.tuning.ticks.push(mic.tune.Tick { before: n.heard.peak, after: n.filtered.peak }) }
+}
+
+/// Time goes by.
+fn State.tune_goes(mut s: State) {
+    let gone = s.now - std.num.min(s.now, s.tuning.since)
+    match s.tuning.stage {
+        .Waiting => if s.runs() { s.tune_part() }
+        .Count => if gone >= COUNT {
+            s.tuning.stage = .Record
+            s.tuning.since = s.now
+        }
+        .Record => if s.recorded() >= 1.0 {
+            let (level, verdict) = mic.tune.judge(s.tuning.what(), s.tuning.ticks, s.tuning.heard)
+            s.tuning.heard.set(s.tuning.what(), level)
+            s.tuning.verdict = verdict
+            s.tuning.stage = .Judged
+            s.tuning.since = s.now
+        }
+        .Judged => if s.tuning.verdict == .Good && gone >= PRAISE { s.tune_next() }
+        _ => {}
+    }
+}
+
+fn State.tune_next(mut s: State) {
+    if s.tuning.stage != .Judged || s.tuning.verdict.fails() { return }
+    if s.tuning.part + 1 < 5 {
+        s.tuning.part += 1
+        s.tune_part()
+        return
+    }
+    s.tuning.stage = .Result
+    s.name = "Auto-tuned"
+    s.name_wrong = ""
+    let tone = s.tuning.tone
+    s.tune_tone(tone)
+}
+
+fn State.tune_tone(mut s: State, tone: mic.tune.Tone) {
+    s.tuning.tone = tone
+    s.tuning.playing = s.tuning.tuner.chain(s.tuning.heard, tone)
+    s.send_chain()
+}
+
+fn State.tune_lost(mut s: State) { if s.tunes() && s.tuning.stage != .Intro { s.tuning.stage = .Lost } }
+
+fn State.tune_saves(mut s: State, mut k: buk.Kit<Do>) {
+    if s.tuning.stage != .Result { return }
+    let name = s.name.clone()
+    let chain = s.tuning.playing.clone()
+    if !s.save_as(mut k, name, chain) { return }
+    s.pick = ""
+    s.tune_ends()
+    s.place = FILTERS
+}
+
+/// Puts everything back. The filters are those of `saved`: the old ones, or the new when they were kept.
+fn State.tune_ends(mut s: State) {
+    if !s.tunes() { return }
+    let was = std.mem.replace(mut s.tuning, Tuning {})
+    if was.stage == .Intro { return }
+    if s.listens != was.listened { s.listen(was.listened && s.runs()) }
+    if was.started && s.wanted { s.stop() } else { s.send_chain() }
+    s.asks.push(.Tune { on: false })
+}

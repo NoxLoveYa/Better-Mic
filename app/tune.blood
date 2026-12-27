@@ -1,0 +1,121 @@
+/// The screen of the tuning: one thing to do at a time, in the middle.
+namespace app
+
+priv const WIDE: f32 = 560.0
+
+fn tune_screen(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let t = s.tuning
+    buk.screen(k, mut v, "tune", buk.Screen { escape: .Some(.Tune { on: false }) }) { mut v =>
+        let sub = match t.stage {
+            .Intro => "It takes about a minute."
+            .Result => "Listen to it, and keep it if you like it."
+            .Lost => "Your filters are as they were."
+            _ => "Part ${t.part + 1} of 5. Nobody else hears you meanwhile."
+        }
+        let head: buk.Head<Do> = buk.Head { page: true, title: if t.stage == .Result { "Tuned to your voice" } else { "Tune to your voice" }, back: .Some(.Tune { on: false }), back_tip: "Cancel", sub }
+        buk.head(k, mut v, head) { mut _v => () }
+        buk.page_body(k, mut v, "body", buk.Page {}) { mut v =>
+            v.row("middle", ui.Box { justify: .Center }) { mut v =>
+                v.col("in", ui.Box { w: .Fixed { pt: std.f32.min(WIDE, k.page_width()) }, gap: 20.0, pad: ui.Insets { left: 0.0, top: if k.t.low { 0.0 } else { 20.0 }, right: 0.0, bottom: 24.0 } }) { mut v =>
+                    match t.stage {
+                        .Intro => intro(s, k, mut v)
+                        .Lost => buk.empty(k, mut v, "lost", buk.Empty { title: "The sound has stopped", text: if s.news.run is .Failed { why } { why.clone() } else { "The microphone or the output went away." }, main: .Some(("Close", .Tune { on: false })) })
+                        .Result => result(s, k, mut v)
+                        _ => measure(s, k, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn intro(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    buk.words_wrap(mut v, "text", "You are silent, talk, talk softly, get loud and type. From that Better Mic sets your filters.", .Text, buk.TEXT_SUB, k.t.ink)
+    card(k, mut v, "tips", ui.Box { gap: 14.0, pad: ui.Insets.xy(24.0, 20.0) }) { mut v =>
+        tip(k, mut v, "side", own_icon(MIC), "Sit as you always do, and talk into the side of the microphone that is made for it.")
+        tip(k, mut v, "ears", own_icon(HEADPHONES), "Wear headphones, so that the microphone does not hear your speakers.")
+        tip(k, mut v, "gain", .Sliders, "Turn the microphone up to about 70 in the sound settings of Windows. If it has a knob, turn that until your voice fills about half of its level.")
+    }
+    if s.runs() { pair(k, mut v, "level", "Level", s.before, k.t.soft) }
+    v.row("actions", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+        k.start_here(v)
+        buk.button(k, mut v, "go", buk.Button { text: "Start", kind: .Main }, .TuneGo)
+        buk.button(k, mut v, "sound", buk.Button { text: "Sound settings", icon_after: .LinkOut }, .Open { what: "ms-settings:sound" })
+    }
+}
+
+priv fn tip(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, key: str, icon: buk.Icon, text: str) {
+    v.row(key, ui.Box { gap: 14.0, align: .Start }) { mut v =>
+        buk.icon(mut v, "icon", icon, 20.0, k.t.soft)
+        buk.words_wrap(mut v, "text", text, .Text, buk.TEXT_BODY, k.t.ink)
+    }
+}
+
+priv fn measure(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let t = s.tuning
+    let what = t.what()
+    let part = what
+    v.col("words", ui.Box { gap: 6.0 }) { mut v =>
+        buk.h2(k, mut v, "title", part_title(part))
+        buk.words_wrap(mut v, "line", part_line(part), .Text, buk.TEXT_SUB, k.t.soft)
+        v.describe_live_polite()
+    }
+    if part_read(part) != "" {
+        card(k, mut v, "read", ui.Box { pad: ui.Insets.xy(24.0, 22.0) }) { mut v => buk.words_wrap(mut v, "text", part_read(part), .H2, 22.0, k.t.ink) }
+    }
+    let left = if t.stage == .Count { (COUNT - std.num.min(COUNT, s.now - t.since) + 999) / 1000 } else { std.f32.ceil(what.seconds() * (1.0 - s.recorded())).to_u64() }
+    let bad = t.stage == .Judged && t.verdict != .Good
+    v.col("state", ui.Box { gap: 12.0 }) { mut v =>
+        buk.progress(k, mut v, "progress", buk.Progress {
+            label: match t.stage { .Waiting => "Starting the sound", .Count => "Get ready", .Record => "Listening", _ => if bad { "Not quite" } else { "Got it" } }
+            text: match t.stage { .Count => "$left", .Record => "$left s left", _ => "" }
+            value: s.recorded()
+        })
+        pair(k, mut v, "level", "Level", s.before, k.t.soft)
+    }
+    if bad {
+        v.row("verdict", ui.Box { gap: 10.0, align: .Start }) { mut v =>
+            buk.icon(mut v, "icon", .Alert, 20.0, k.t.ink)
+            buk.words_wrap(mut v, "text", verdict_text(t.verdict), .Text, buk.TEXT_BODY, k.t.ink)
+            v.describe_live_polite()
+        }
+        v.row("actions", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+            let fails = t.verdict.fails()
+            buk.button(k, mut v, "again", buk.Button { text: "Do it again", kind: if fails { .Main } else { .Plain } }, .TuneAgain)
+            if !fails { buk.button(k, mut v, "next", buk.Button { text: "Go on", kind: .Main }, .TuneNext) }
+        }
+    } else {
+        v.row("again-row", ui.Box { w: .Hug }) { mut v => buk.button(k, mut v, "again", buk.Button { text: "Start this part again", kind: .Quiet, disabled: t.stage == .Waiting }, .TuneAgain) }
+    }
+}
+
+priv fn result(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let t = s.tuning
+    let at: i64 = 0
+    for i in 0..mic.tune.TONES.len() { if mic.tune.TONES[i] == t.tone { at = i.to_i64() } }
+    v.row("tone", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        buk.segments(k, mut v, "tones", buk.Segments { name: "How it sounds", current: at }, [buk.Choice { text: "Balanced" }, buk.Choice { text: "Warm" }, buk.Choice { text: "Crisp" }, buk.Choice { text: "Radio" }], { i => .TuneTone { t: mic.tune.TONES[i.to_u64()] } })
+        v.spacer("room", .Fill, .Fixed { pt: 1.0 })
+        k.start_here(v)
+        buk.button(k, mut v, "listen", buk.Button { text: if s.listens { "Stop listening" } else { "Listen" }, icon: own_icon(HEADPHONES), tip: "Wear headphones" }, .Listen)
+    }
+    meter(k, mut v, "level", Meter { name: "Level after the filters", level: s.after, ink: k.t.ink, hold: s.loud, zone: true, high: 8.0 })
+    card(k, mut v, "chain", ui.Box { gap: 2.0, pad: ui.Insets.xy(24.0, 12.0) }) { mut v =>
+        for i in 0..t.playing.len() {
+            let f = t.playing[i]
+            v.row_at("f", i, ui.Box { h: .Fixed { pt: 32.0 }, gap: 14.0, align: .Center }) { mut v =>
+                buk.words_cut(mut v, "name", title(f.kind), .Strong, buk.TEXT_BODY, k.t.ink)
+                buk.words(mut v, "line", summary(f), .Text, buk.TEXT_BODY, k.t.soft)
+            }
+        }
+    }
+    v.row("keep", ui.Box { gap: 8.0, align: .Start }) { mut v =>
+        v.col("name", ui.Box {}) { mut v =>
+            buk.field(k, mut v, "field", buk.Field {
+                text: s.name.clone(), name: "Name of the preset", hint: "Name of the preset", error: s.name_wrong.clone(), accepted: .Some(.TuneSave)
+                help: if s.preset(std.text.trim(s.name)) is .Some(p) { "Saves over ${p.name}." } else { "Your filters now stay in their own preset, if they are in one." }
+            }, { t => .Name { t: t.clone() } })
+        }
+        buk.button(k, mut v, "save", buk.Button { text: "Keep it", kind: .Main, disabled: std.text.trim(s.name) == "" }, .TuneSave)
+    }
+}

@@ -1,0 +1,129 @@
+/// What several screens draw: levels, cards, icons.
+namespace app
+
+fn own_icon(n: u32) -> buk.Icon { .Own { face: buk.FACE_APP, code: 0xE000u32 + n } }
+const MIC: u32 = 0
+const MIC_OFF: u32 = 1
+const HEADPHONES: u32 = 2
+const POWER: u32 = 3
+const GRIP: u32 = 4
+const STOP: u32 = 5
+const TUNE: u32 = 6
+const CHAT: u32 = 7
+const CABLE: u32 = 8
+const MIRROR: u32 = 9
+const REDO: u32 = 10
+
+/// Where a level stands between silence and the most there is.
+fn share_of(level: f32) -> f32 { std.f32.max(0.0, std.f32.min(1.0, (level - FLOOR) / (0.0 - FLOOR))) }
+
+/// From where to where a voice should be after the filters.
+const GOOD_LOW: f32 = -24.0
+const GOOD_HIGH: f32 = -0.5
+
+/// What the level says to someone who does not read decibels.
+fn State.advice(s: State) -> str {
+    if !s.runs() { return "" }
+    if s.before > -0.3 { return "Microphone too loud" }
+    if s.muted { return "Muted" }
+    if s.loud < -48.0 { "Say something" } else if s.loud < GOOD_LOW { "Too quiet" } else if s.loud <= GOOD_HIGH { "Just right" } else { "Too loud" }
+}
+
+/// A bar over a part of the room: from `from` to `to`, both 0 to 1.
+fn part(mut v: ui.View<buk.Msg<Do>>, key: str, from: f32, to: f32, fill: ui.Color, radius: f32) {
+    let style = v.style(ui.Style { bg: .Some(fill), radius })
+    let a = std.f32.max(0.0, from)
+    let b = std.f32.max(0.0, to - a)
+    let c = std.f32.max(0.0, 1.0 - a - b)
+    v.grid(key, ui.Box { h: .Fill }, [.Fr { n: a + 0.0001 }, .Fr { n: b + 0.0001 }, .Fr { n: c + 0.0001 }]) { mut v =>
+        v.spacer("a", .Fill, .Fill)
+        v.rect("b", ui.Box { h: .Fill, style })
+        v.spacer("c", .Fill, .Fill)
+    }
+}
+
+struct Meter {
+    name: str
+    level: f32
+    ink: ui.Color
+    /// The loudest of late; below the floor: none.
+    hold: f32 = -200.0
+    /// Shows where a voice should be.
+    zone: bool = false
+    high: f32 = 6.0
+}
+
+fn meter(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, key: str, m: Meter) {
+    let radius = m.high / 2.0
+    let ground = v.style(ui.Style { bg: .Some(k.t.tone), radius })
+    v.stack(key, ui.Box { h: .Fixed { pt: m.high }, style: ground }) { mut v =>
+        if m.zone { part(mut v, "zone", share_of(GOOD_LOW), 1.0, k.t.tone_2, radius) }
+        let at = share_of(m.level)
+        if at > 0.004 { part(mut v, "level", 0.0, at, m.ink, radius) }
+        let hold = share_of(m.hold)
+        if hold > at + 0.01 { part(mut v, "hold", hold - 0.004, hold, m.ink, 1.0) }
+    }
+    v.describe_click_label(m.name)
+    v.describe_range(std.f32.round(share_of(m.level) * 100.0), 0.0, 100.0)
+}
+
+/// A card that lies on the page.
+@inline
+fn card(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, key: str, b: ui.Box, body: |mut ui.View<buk.Msg<Do>>| -> ()) {
+    let style = v.style(ui.Style { bg: .Some(k.t.sheet), radius: buk.RADIUS_SHEET })
+    let g = v.open_col(key, ui.Box { w: b.w, h: b.h, gap: b.gap, min_h: b.min_h, align: b.align, justify: b.justify, pad: b.pad, style })
+    body(mut v)
+    v.end(move g)
+}
+
+/// The name of a microphone without what Windows writes around it: "Microphone (HyperX QuadCast 2 S)".
+fn short_name(name: str) -> str {
+    if !std.text.starts_with(name, "Microphone (") || !std.text.ends_with(name, ")") { return name.clone() }
+    let parts = std.text.split(name, "(")
+    let out = ""
+    for i in 1..parts.len() { out = if i == 1 { parts[i].clone() } else { "$out(${parts[i]}" } }
+    let all = std.text.split(out, ")")
+    let end = ""
+    for i in 0..all.len() - 1 { end = if i == 0 { all[i].clone() } else { "$end)${all[i]}" } }
+    end
+}
+
+/// The strip under every screen: how loud it is, and what is needed at any time.
+const STRIP: f32 = 68.0
+
+fn strip(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let style = v.style(ui.Style { bg: .Some(k.t.sheet) })
+    let runs = s.runs()
+    let wide = !k.t.narrow
+    v.row("strip", ui.Box { h: .Fixed { pt: STRIP }, gap: 24.0, align: .Center, style, pad: ui.Insets.xy(k.t.gutter, 0.0) }) { mut v =>
+        v.col("levels", ui.Box { gap: 6.0 }) { mut v =>
+            level_line(k, mut v, "in", "Microphone", Meter { name: "Level of the microphone", level: s.before, ink: k.t.soft })
+            level_line(k, mut v, "out", "Others hear", Meter { name: "Level that others hear", level: if s.muted { -120.0 } else { s.after }, ink: k.t.ink, hold: if s.muted { -120.0 } else { s.loud }, zone: true })
+        }
+        if wide {
+            v.row("advice", ui.Box { w: .Fixed { pt: 150.0 } }) { mut v =>
+                buk.words_cut(mut v, "text", if runs { s.advice() } else if s.news.run == .Starting { "Starting…" } else { "Off" }, .Strong, buk.TEXT_BODY, if runs { k.t.ink } else { k.t.soft })
+                v.describe_live_polite()
+            }
+        }
+        v.row("buttons", ui.Box { w: .Hug, gap: buk.GAP, align: .Center }) { mut v =>
+            buk.button(k, mut v, "listen", buk.Button {
+                text: if wide { if s.listens { "Stop listening" } else { "Listen" } } else { "" }, icon: own_icon(HEADPHONES), on: .Sheet, lifted: s.listens, disabled: !runs
+                tip: if !runs { "Start it first" } else if s.listens { "You hear yourself. Stop listening" } else { "Hear what others hear. Wear headphones" }
+            }, .Listen)
+            buk.button(k, mut v, "mute", buk.Button {
+                text: if wide { if s.muted { "Unmute" } else { "Mute" } } else { "" }, icon: own_icon(if s.muted { MIC_OFF } else { MIC }), on: .Sheet, disabled: !runs
+                tip: if !runs { "Start it first" } else if s.muted { "Others hear nothing. Unmute" } else { "Others hear nothing until you unmute" }
+            }, .Mute)
+            let on = s.wanted
+            buk.button(k, mut v, "power", buk.Button { text: if on { "Stop" } else { "Start" }, icon: own_icon(if on { STOP } else { POWER }), kind: if on { .Plain } else { .Main }, on: .Sheet }, .Power { on: !on })
+        }
+    }
+}
+
+priv fn level_line(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, key: str, text: str, m: Meter) {
+    v.row(key, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed { pt: 80.0 } }) { mut v => buk.words_cut(mut v, "text", text, .Text, buk.TEXT_LABEL, k.t.soft) }
+        meter(k, mut v, "meter", m)
+    }
+}

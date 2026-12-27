@@ -1,0 +1,255 @@
+/// Better Mic: the window, the tray icon, and what holds the sound, the lights and the files together.
+///
+/// The state (state.blood) only changes itself and says what it wants done; this does it, in the turn that follows.
+namespace app
+
+/// The entry in the start of Windows passes it: the window stays away, and the sound starts.
+const AT_LOGIN: str = "--autostarted"
+
+shareable extern service Own {
+    fn icons(mut to: [u8]) -> u64 = "app_icons"
+}
+
+/// Where this run keeps its files, and what Windows knows it by.
+struct Home {
+    places: mic.save.Places
+    id: str
+    /// The entry in the start of Windows; none when this run must leave it alone.
+    entry: Option<buk.desktop.Autostart> = .None
+    /// The folder of Windows.
+    root: str
+}
+
+/// With BETTER_MIC_HOME set to a folder, Better Mic keeps its files there, runs beside another one and leaves the start
+/// of Windows alone: for tests, and to try a version out.
+fn home() -> Option<Home> needs { std.sys.Env, buk.desktop.Sys } {
+    let root = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+    if std.sys.Env.var_non_empty("BETTER_MIC_HOME") is .Some(folder) {
+        return .Some(Home { places: mic.save.Places { folder: folder.clone(), old: "" }, id: "${mic.save.APP}.trial", root })
+    }
+    let .Some(places) = mic.save.places() else { return .None }
+    let entry: Option<buk.desktop.Autostart> = try { .Some(buk.desktop.Autostart.new(NAME, buk.desktop.current_exe()?, [AT_LOGIN])?) } catch { _ => .None }
+    .Some(Home { places, id: mic.save.APP, entry, root })
+}
+
+/// The settings and presets as they were left.
+fn State.remembers(mut s: State, h: Home) needs { std.sys.Fs } {
+    let (saved, from) = h.places.load()
+    s.saved = saved
+    // Those of the version before are written at once: from now on they are read here.
+    if from != .Own { s.dirty = true }
+    let all: Vec<Preset> = []
+    for name in h.places.presets() { if h.places.preset(name) is .Some(chain) { all.push(Preset { name: name.clone(), chain }) } }
+    s.has_presets(move all)
+}
+
+fn State.keep_files(mut s: State, h: Home) needs { std.sys.Fs } {
+    if !s.dirty { return }
+    s.dirty = !h.places.keep(s.saved)
+}
+
+/// Does what the state asks for.
+fn carry_out(mut s: State, mut k: buk.Kit<Do>, h: Home, e: mic.win.Engine, l: mic.light.Lamp, mut f: Fetcher) needs { mic.win.Win, buk.desktop.Sys, std.sys.Fs, std.sys.Threads } {
+    let all = std.mem.take(mut s.asks)
+    for a in all {
+        match a {
+            .Start { from, to } => e.start(from, to)
+            .Stop => e.stop()
+            .Chain { c } => e.chain(c)
+            .Listen { on } => e.preview(on)
+            .Mute { on } => e.mute(on)
+            .Tune { on } => e.tune(on)
+            .Light { l: look } => l.show(look)
+            .KeepPreset { name, chain } => if !h.places.keep_preset(name, chain) { k.error("Windows did not let Better Mic save $name.") }
+            .DropPreset { name } => if !h.places.drop_preset(name) { k.error("Windows did not let Better Mic delete $name.") }
+            .Autostart { on } => if h.entry is .Some(entry) {
+                try { entry.set_enabled(on)? } catch { _ => k.error("Windows did not take the change.") }
+                s.autostart = .Some(entry.is_enabled() ?? false)
+            }
+            .Fetch { what } => f.start(h.root, what, if s.gpu is .Some(g) { g.build.clone() } else { "" })
+            .Open { what } => {
+                let there = if what == "presets" {
+                    std.sys.Fs.make_dir_all("${h.places.folder}\\presets") ?? ()
+                    "${h.places.folder}\\presets"
+                } else { what.clone() }
+                if mic.win.Win.open(0, 0, mic.win.wide(there), 0, 0, 1) <= 32 { k.error("Windows did not open it.") }
+            }
+        }
+    }
+}
+
+/// The menu of the tray icon.
+fn State.tray(s: State) -> buk.desktop.TrayModel {
+    let state = if s.runs() { if s.muted { "muted" } else { "on" } } else if s.wanted { "waiting" } else { "off" }
+    buk.desktop.TrayModel { tooltip: "$NAME: $state", menu: [
+        .Command { id: "show", text: "Show $NAME" }
+        .Separator
+        .Check { id: "mute", text: "Mute", checked: s.muted, enabled: s.runs() }
+        .Command { id: "power", text: if s.wanted { "Stop" } else { "Start" } }
+        .Separator
+        .Command { id: "quit", text: "Quit" }
+    ] }
+}
+
+/// What the window looks at in each turn, and the last of it, to know what is new.
+struct Clock {
+    nvidia: u64 = 0
+    saved: u64 = 0
+    picture: u64 = 0
+    tray: str = ""
+    shown: bool = true
+    failed: bool = false
+}
+
+priv fn milliseconds() -> u64 { std.perf.now_ns() / 1000000 }
+
+/// Brings the window up, out of the tray or from behind other windows.
+priv fn show(mut w: ui.Window) needs { ui.WindowHost, buk.desktop.Sys } {
+    w.set_visible(true)
+    buk.desktop.focus_own_window()
+}
+
+priv fn begin(mut s: State, mut k: buk.Kit<Do>, mut _w: ui.Window) { k.asks_close = s.saved.close_to_tray }
+
+fn run(h: Home, at_login: bool) -> bool needs { std.sys.Host, std.sys.Threads, ui.WindowHost, buk.Host, buk.Frame, buk.desktop.Sys, mic.win.Win, mic.win.Call, mic.dsp.Data, Own } fails { buk.desktop.Error, std.sys.IoError } {
+    let guard = match move buk.desktop.acquire_with_signal(h.id)? {
+        .Some(guard) => move guard
+        // The running one comes to the front.
+        .None => { return true }
+    }
+    defer guard.close()
+    guard.listen()?
+
+    let s = State {}
+    s.remembers(h)
+    s.nvidia = mic.win.nvidia()
+    if h.entry is .Some(entry) {
+        if !s.saved.autostart_done {
+            s.saved.autostart_done = true
+            s.dirty = true
+            entry.set_enabled(true) ?? ()
+        }
+        s.autostart = .Some(entry.refresh() ?? false)
+    }
+    if at_login || s.saved.on {
+        // Right after a login the devices are not all there yet.
+        s.wanted = true
+        s.tries = 10
+    }
+
+    let none: Vec<u8> = []
+    let bytes = Vec.filled<u8>(Own.icons(mut none), 0)
+    let _ = Own.icons(mut bytes)
+    let fonts: Vec<str> = try { [buk.font_file("better-mic-icons.ttf", bytes)?] } catch { _ => [] }
+
+    let tray = buk.desktop.Tray.open(.Resource { id: 1 }, s.tray())?
+    defer tray.close()
+    let e = mic.win.Engine.open()
+    let l = mic.light.Lamp.open(e, s.saved.look)
+    let watch = Watch.open(h.root)
+    let f = Fetcher.new()
+    let c = Clock {}
+    let dark: Option<bool> = if s.saved.theme == 0 { .None } else { .Some(s.saved.theme == 2) }
+    let look = buk.Look { title: NAME, width: 1040.0, height: 760.0, min_width: 780.0, min_height: 560.0, hidden: at_login, dark, fonts }
+    // Whatever happens, the sound and the lights are closed after it.
+    let ok: bool = try { buk.run(move look, mut s, begin, { mut s, mut k, mut w, mut cmds =>
+        if k.close_asked() {
+            s.tune_ends()
+            w.set_visible(false)
+        }
+        if guard.launched() { show(mut w) }
+        while tray.next() is .Some(event) {
+            if event is .Chosen { id } {
+                match id {
+                    "quit" => cmds.quit()
+                    "mute" => update(mut s, mut k, .Mute)
+                    "power" => update(mut s, mut k, .Power { on: !s.wanted })
+                    _ => show(mut w)
+                }
+            } else { show(mut w) }
+        }
+        k.asks_close = s.saved.close_to_tray
+        turn(mut s, mut k, mut c, h, e, l, watch, mut f)
+        // This comes right after what the user did, too.
+        carry_out(mut s, mut k, h, e, l, mut f)
+        let model = s.tray()
+        let words = "${model.tooltip} ${s.wanted}"
+        if words != c.tray {
+            c.tray = words
+            tray.set(move model)
+        }
+        // Out of sight it only stops when something is wrong, and then it says so.
+        let failed = s.news.run is .Failed { .. } && s.tries == 0
+        if failed && !c.failed && !k.shown { tray.notify("failed", "The sound has stopped", s.subtitle()) }
+        c.failed = failed
+        if k.shown { cmds.send(.App(.Look)) }
+    }, draw, { mut s, mut k, move do, mut _c => update(mut s, mut k, move do) })? } catch { _ => false }
+    // What the tuning had meanwhile is not what is kept.
+    s.tune_ends()
+    s.keep_files(h)
+    watch.close()
+    l.close()
+    e.close()
+    f.close()
+    ok
+}
+
+/// Once in each turn of the window: what the sound, the lights, the devices and the installers say.
+priv fn turn(mut s: State, mut k: buk.Kit<Do>, mut c: Clock, h: Home, e: mic.win.Engine, l: mic.light.Lamp, w: Watch, mut f: Fetcher) needs { mic.win.Win, std.sys.Env, std.sys.Fs } {
+    let now = milliseconds()
+    let (devices, gpu) = w.take()
+    if gpu is .Some(g) { s.gpu = g.clone() }
+    if devices is .Some(d) { s.finds(mut k, d) }
+    s.hears(mut k, e.read(), now)
+
+    let (stage, end) = f.take()
+    if stage is .Some(stage) { if s.fetching is .Some((what, _)) { s.fetching = .Some((what, stage)) } }
+    if end is .Some(why) {
+        s.nvidia = mic.win.nvidia()
+        w.hurry()
+        s.fetched(mut k, why)
+    }
+    // The user may install NVIDIA's part on their own, and come back.
+    if k.shown && now - c.nvidia > 3000 {
+        c.nvidia = now
+        s.nvidia = mic.win.nvidia()
+    }
+
+    s.light = l.state()
+    let watches = k.shown && s.place == LIGHTS && !s.tunes()
+    l.preview(watches)
+    if watches {
+        let (n, picture) = l.picture()
+        if n != c.picture {
+            c.picture = n
+            s.picture = picture
+        }
+    }
+    k.toast_bottom = if s.tunes() { .None } else { .Some(STRIP + 16.0) }
+    let moves = s.runs() || s.tunes() || watches || s.news.run == .Starting
+    k.turn_every = if !k.shown { 0 } else if moves { 33 } else { 250 }
+
+    // Half a second after the first of many changes, not after each.
+    if !s.dirty { c.saved = now } else if now - c.saved > 500 {
+        s.keep_files(h)
+        c.saved = now
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.Threads.Live, ui.WindowHost, buk.Host, buk.Frame, buk.desktop.Sys, std.Unsafe } {
+        provide { mic.win.Win, mic.win.Call, mic.dsp.Data, Own } {
+            let at_login = false
+            for a in std.os.args() { if a == AT_LOGIN { at_login = true } }
+            let .Some(h) = home() else { return 1 }
+            let ok = try { run(h, at_login)? } catch {
+                buk.desktop.Error { what, code } => {
+                    std.sys.Stdio.eprintln("$what ($code)")
+                    false
+                }
+                std.sys.IoError { .. } => false
+            }
+            if ok { 0 } else { 1 }
+        }
+    }
+}
