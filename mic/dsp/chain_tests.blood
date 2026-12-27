@@ -1,0 +1,203 @@
+/// The behaviour the Rust version promised in its own tests, and its output for a fixed sound.
+namespace mic.dsp
+
+priv const TURN: f64 = 6.283185307179586
+
+/// A chain of one filter with these settings runs over `x`.
+priv fn through(kind: str, params: str, x: [f32]) -> Vec<f32> needs { Data, mic.win.Win, mic.win.Call } {
+    run_preset("[{\"id\":\"a\",\"kind\":\"$kind\",\"enabled\":true,\"params\":$params}]", x)
+}
+
+priv fn run_preset(preset: str, x: [f32]) -> Vec<f32> needs { Data, mic.win.Win, mic.win.Call } {
+    let chain = Chain.new()
+    let filters: Vec<Filter> = try { read_chain(std.json.Value.parse(preset)?, "f", true) } catch { _ => [] }
+    assert filters.len() > 0
+    chain.apply(filters)
+    let out: Vec<f32> = []
+    let frame = Vec.filled<f32>(FRAME, 0.0)
+    for f in 0..x.len / FRAME {
+        for i in 0..FRAME { frame[i] = x[f * FRAME + i] }
+        chain.run(mut frame)
+        for v in frame { out.push(v) }
+    }
+    out
+}
+
+priv fn wave(hz: f64, loud: f64, frames: u64) -> Vec<f32> {
+    let x: Vec<f32> = []
+    for i in 0..frames * FRAME { x.push((loud * std.f64.sin(TURN * hz * i.to_f64() / 48000.0)).to_f32()) }
+    x
+}
+
+/// Mains hum with its second and third harmonic.
+priv fn hum_at(i: u64, hz: f64, db: f32) -> f32 {
+    let w = TURN * hz * i.to_f64() / 48000.0
+    (from_db(db).to_f64() * (std.f64.sin(w) + 0.5 * std.f64.sin(2.0 * w) + 0.25 * std.f64.sin(3.0 * w))).to_f32()
+}
+
+priv fn hum(hz: f64, db: f32, frames: u64) -> Vec<f32> {
+    let x: Vec<f32> = []
+    for i in 0..frames * FRAME { x.push(hum_at(i, hz, db)) }
+    x
+}
+
+priv fn peak_of(x: [f32]) -> f32 {
+    let top: f32 = 0.0
+    for v in x { top = std.f32.max(top, std.f32.abs(v)) }
+    top
+}
+
+priv fn loudness(x: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for v in x { sum += v * v }
+    to_db(std.f32.sqrt(sum / x.len.to_f32()))
+}
+
+priv fn last(x: [f32]) -> [f32] { x[x.len - FRAME..] }
+
+/// How much quieter the last second is than it went in.
+priv fn lowered(x: [f32], y: [f32]) -> f32 { loudness(x[x.len - 48000..]) - loudness(y[y.len - 48000..]) }
+
+test "every filter gives numbers" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        let x = wave(220.0, 0.5, 20)
+        for k in KINDS { for v in through(k.key(), "{}", x) { assert v - v == 0.0 } }
+    } }
+}
+
+test "the limiter holds its ceiling" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        assert peak_of(through("limiter", "{\"threshold\":-6.0}", wave(220.0, 1.0, 10))) <= from_db(-6.0) + 0.0001
+    } }
+}
+
+test "the gate shuts out the quiet and lets the loud through" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        let quiet = through("gate", "{}", wave(220.0, 0.001, 40))
+        assert peak_of(last(quiet)) < 0.0001
+        let loud = through("gate", "{}", wave(220.0, 0.5, 40))
+        assert peak_of(last(loud)) > 0.45
+    } }
+}
+
+test "the compressor lowers the loud" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        let y = through("compressor", "{\"threshold\":-30.0,\"ratio\":8.0}", wave(220.0, 0.5, 40))
+        assert peak_of(last(y)) < 0.3
+    } }
+}
+
+test "a flat equalizer changes nothing, and the delay moves the sound" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        let y = through("eq3", "{}", wave(220.0, 0.5, 20))
+        assert std.f32.abs(peak_of(last(y)) - 0.5) < 0.01
+        let click = Vec.filled<f32>(960, 0.0)
+        click[0] = 1.0
+        assert through("delay", "{\"delay\":10.0}", click)[480] == 1.0
+    } }
+}
+
+test "hum of a known frequency goes" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        let a = hum(50.0, -30.0, 200)
+        assert lowered(a, through("dehum", "{\"frequency\":\"50\"}", a)) >= 20.0
+        let b = hum(60.0, -30.0, 200)
+        assert lowered(b, through("dehum", "{\"frequency\":\"60\"}", b)) >= 20.0
+    } }
+}
+
+test "removing hum leaves the voice" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        let x = wave(1000.0, 0.3, 200)
+        assert std.f32.abs(lowered(x, through("dehum", "{\"frequency\":\"60\",\"harmonics\":8}", x))) < 0.5
+        assert std.f32.abs(lowered(x, through("dehum", "{}", x))) < 0.5
+    } }
+}
+
+test "hum is found by itself in the pauses" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        let a = hum(60.0, -45.0, 800)
+        assert lowered(a, through("dehum", "{\"frequency\":\"auto\"}", a)) >= 20.0
+        let b = hum(50.0, -45.0, 800)
+        assert lowered(b, through("dehum", "{\"frequency\":\"auto\"}", b)) >= 20.0
+        // Strong hum makes every frame loud; next to the rest it still counts as quiet.
+        let c = hum(60.0, -25.0, 800)
+        assert lowered(c, through("dehum", "{\"frequency\":\"auto\"}", c)) >= 20.0
+    } }
+}
+
+test "going from 50 to 60 Hz makes no bang" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        let x: Vec<f32> = []
+        for i in 0..1000 * FRAME { x.push(hum_at(i, if i < 400 * FRAME { 50.0 } else { 60.0 }, -20.0)) }
+        let y = through("dehum", "{\"frequency\":\"auto\"}", x)
+        assert peak_of(y) <= peak_of(x) * 2.0
+        assert lowered(x, y) >= 20.0
+    } }
+}
+
+test "silence, hiss and loud speech never pick another mains frequency" {
+    let d = Dehum.new()
+    let seed: u64 = 1
+    let x = Vec.filled<f32>(FRAME, 0.0)
+    for f in 0..1000u64 {
+        if f >= 500 { for i in 0..FRAME {
+            seed = (seed * 1664525 + 1013904223) % 4294967296
+            x[i] = ((seed / 65536).to_f32() / 32768.0 - 1.0) * 0.002
+        } }
+        d.run(mut x)
+        if f < 500 { for i in 0..FRAME { x[i] = 0.0 } }
+    }
+    assert d.base == 50.0
+    let e = Dehum.new()
+    for f in 0..1000u64 {
+        for i in 0..FRAME { x[i] = (0.3 * std.f64.sin(TURN * 60.0 * (f * FRAME + i).to_f64() / 48000.0)).to_f32() }
+        e.run(mut x)
+    }
+    assert e.base == 50.0
+}
+
+test "steady noise gets quieter" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        let seed: u64 = 12345
+        let x: Vec<f32> = []
+        for i in 0..FRAME * 100 {
+            seed = (seed * 1664525 + 1013904223) % 4294967296
+            x.push(((seed / 65536).to_f32() / 32768.0 - 1.0) * 0.002)
+        }
+        let y = through("denoise", "{}", x)
+        assert peak_of(y[FRAME * 90..]) < peak_of(x) * 0.5
+    } }
+}
+
+test "each filter sounds as it did in the Rust version" {
+    provide { std.Unsafe } { provide { Data, mic.win.Win, mic.win.Call } {
+        // The sound of tools/golden.py.
+        let x: Vec<f32> = []
+        for i in 0..96000u64 {
+            let t = i.to_f64() / 48000.0
+            let voice: f64 = 0.0
+            for k in 1..12u64 { voice += std.f64.sin(TURN * 140.0 * k.to_f64() * t) / k.to_f64() }
+            let open = std.f64.max(0.0, std.f64.sin(TURN * 1.5 * t))
+            let hiss = ((i * 7919) % 2003).to_f64() / 1001.5 - 1.0
+            x.push((voice * 0.18 * open * open + 0.01 * std.f64.sin(TURN * 50.0 * t) + hiss * 0.004).to_f32())
+        }
+        for g in goldens() {
+            let y = run_preset(g.preset, x)
+            let worst: f32 = 0.0
+            for i in 0..g.samples.len() { worst = std.f32.max(worst, std.f32.abs(y[1500 + i * 1999] - g.samples[i])) }
+            if worst > 0.00001 { assert g.name == "within a hundred thousandth" }
+        }
+    } }
+}
+
+test "a chain survives its way through a file" {
+    let text = "[{\"id\":\"q\",\"kind\":\"dehum\",\"enabled\":false,\"params\":{\"frequency\":\"60\",\"harmonics\":4}},{\"kind\":\"unknown\"},{\"kind\":\"gain\",\"params\":{\"gain\":-3.5}}]"
+    let chain: Vec<Filter> = try { read_chain(std.json.Value.parse(text)?, "n", true) } catch { _ => [] }
+    // What this version does not know is left out, and what is missing gets its usual value.
+    assert chain.len() == 2
+    assert chain[0].kind == .Dehum && !chain[0].on && chain[0].text("frequency", "") == "60" && chain[0].number("harmonics", 0.0) == 4.0
+    assert chain[1].on && chain[1].number("gain", 0.0) == -3.5
+    let again: Vec<Filter> = try { read_chain(std.json.Value.parse(chain_json(chain).encode())?, "n", true) } catch { _ => [] }
+    assert same(chain, again)
+}
