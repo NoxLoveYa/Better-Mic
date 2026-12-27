@@ -263,9 +263,13 @@ priv fn Io.close(move io: Io) needs { Win, Call } {
     if move preview is .Some(p) { Sink.close(move p) }
 }
 
+/// `loopback:` before the id of an output takes what that output plays instead of a microphone. The measurements use it
+/// (tools/live): a microphone cannot be given a known sound.
 priv fn open_io(finder: u64, from: str, to: str, wake: u64) -> Io needs { Win, Call, std.sys.Threads } fails { Refused } {
-    let device = find_device(finder, from, IN) catch { Refused { why } => fail Refused { why: "Microphone: $why" } }
-    let input = open_shared(device, true) catch { Refused { why } => {
+    let played = std.text.starts_with(from, "loopback:")
+    let id = std.text.strip_prefix(from, "loopback:") catch { _ => from.clone() }
+    let device = find_device(finder, id, IN) catch { Refused { why } => fail Refused { why: "Microphone: $why" } }
+    let input = open_shared(device, true, played) catch { Refused { why } => {
         release(device)
         fail Refused { why: "Microphone: $why" }
     } }
@@ -295,7 +299,7 @@ struct State {
     chain: mic.dsp.Chain
     filters: Vec<mic.dsp.Filter> = []
     /// From the rate of the microphone to 48 kHz.
-    rate: mic.dsp.Resampler = mic.dsp.Resampler.none()
+    rate: mic.dsp.Resampler = mic.dsp.Resampler.new(1.0, 1.0)
     same: bool = true
     /// The microphone has said nothing yet.
     fresh: bool = true

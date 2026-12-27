@@ -12,6 +12,11 @@ struct Ring {
     data: Vec<f32>
     at: u64 = 0
     fill: u64 = 0
+    /// What the ring is to hold.
+    target: u64 = 0
+    /// It ran empty and fills up again: one pause is heard, where playing on would crackle until the rates have made up
+    /// for it.
+    hungry: bool = false
     /// Samples that were not there when the device asked.
     missed: u64 = 0
     /// Why the output stopped; empty while it plays.
@@ -20,9 +25,16 @@ struct Ring {
 
 fn Ring.new(size: u64) -> Ring { Ring { data: Vec.filled(size, 0.0) } }
 
+/// After a stall of the output, or a burst of the microphone, the oldest goes: the voice is not to lag behind for good.
 /// What does not fit is lost.
 fn Ring.push(mut r: Ring, x: [f32]) {
     let size = r.data.len()
+    if r.target > 0 && r.fill > r.target * 4 {
+        let over = r.fill - r.target
+        r.at = (r.at + over) % size
+        r.fill = r.target
+        r.missed += over
+    }
     let n = std.num.min(x.len, size - r.fill)
     let to = (r.at + r.fill) % size
     let first = std.num.min(n, size - to)
@@ -33,6 +45,8 @@ fn Ring.push(mut r: Ring, x: [f32]) {
 
 /// Holds `n` samples of silence and nothing else.
 fn Ring.quiet(mut r: Ring, n: u64) {
+    r.target = n
+    r.hungry = false
     r.at = 0
     r.fill = std.num.min(n, r.data.len())
     r.missed = 0
@@ -42,7 +56,9 @@ fn Ring.quiet(mut r: Ring, n: u64) {
 /// Fills `x`, with silence where there is nothing left.
 fn Ring.pop(mut r: Ring, mut x: [f32]) {
     let size = r.data.len()
-    let n = std.num.min(x.len, r.fill)
+    if r.hungry && r.fill >= r.target { r.hungry = false }
+    let n = if r.hungry { 0 } else { std.num.min(x.len, r.fill) }
+    if n < x.len && r.target > 0 { r.hungry = true }
     for i in 0..n {
         x[i] = r.data[r.at]
         r.at += 1
@@ -132,6 +148,8 @@ fn Sink.push(mut s: Sink, frame: [f32]) {
     s.work.clear()
     s.rate.push(frame, mut s.work)
     let work = s.work[0..]
+    // The ring was filled up or cut: the rates have nothing to make up for.
+    if fill == 0 || fill.to_f32() > s.target * 4.0 { s.average = s.target }
     s.ring.with_mutex { mut r => r.push(work) }
 }
 

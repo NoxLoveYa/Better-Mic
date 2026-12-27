@@ -1,5 +1,7 @@
 /// `live devices` lists what is there. `live run <seconds> <from> <to> [preset.json] [preview]` runs the engine; a device
-/// is a part of its name, or `-` for the one Windows uses.
+/// is a part of its name, or `-` for the one Windows uses; `=name` takes what an output plays.
+/// `live measure <in.f32> <play on> <record from> <out.f32>` plays a file on an output and records what another plays,
+/// while an engine carries the sound from one to the other.
 namespace live
 
 fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
@@ -7,6 +9,18 @@ fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
 fn pick(list: [mic.win.Device], part: str) -> str {
     for d in list { if part != "-" && std.text.contains(std.text.lower(d.name), std.text.lower(part)) { return d.id.clone() } }
     ""
+}
+
+fn measure(a: [str]) needs { std.sys.Host, std.sys.Threads, mic.win.Win, mic.win.Call } fails { mic.win.Refused, std.sys.IoError } {
+    let all = mic.win.devices()?
+    let bytes = std.sys.Fs.read(a[1])?
+    let x: Vec<f32> = []
+    for i in 0..bytes.len() / 4 { x.push(std.f32.from_bits(bytes[i * 4].to_u32() | (bytes[i * 4 + 1].to_u32() << 8) | (bytes[i * 4 + 2].to_u32() << 16) | (bytes[i * 4 + 3].to_u32() << 24))) }
+    let h = mic.win.play_and_record(x, pick(all.outputs, a[2]), false, pick(all.outputs, a[3]), true)?
+    let out = std.bytes.Bytes.with_capacity(h.sound.len() * 4)
+    for v in h.sound { out.push_u32_le(v.to_bits()) }
+    std.sys.Fs.write(a[4], std.bytes.Bytes.into_vec(move out))?
+    say("played at ${h.play_rate}, recorded ${h.sound.len()} at ${h.rate}")
 }
 
 fn run(a: [str]) needs { std.sys.Host, std.sys.Threads, mic.win.Win, mic.win.Call, mic.dsp.Data } fails { mic.win.Refused } {
@@ -22,7 +36,8 @@ fn run(a: [str]) needs { std.sys.Host, std.sys.Threads, mic.win.Win, mic.win.Cal
     let chain = if a.len > 4 { try { mic.dsp.read_chain(std.json.Value.parse(std.sys.Fs.read_text(a[4])?)?, "f", true) } catch { _ => [] } } else { [] }
     let e = mic.win.Engine.open()
     e.chain(chain)
-    e.start(pick(all.inputs, a[2]), pick(all.outputs, a[3]))
+    let from = if std.text.starts_with(a[2], "=") { "loopback:${pick(all.outputs, std.text.strip_prefix(a[2], "=") catch { _ => "" })}" } else { pick(all.inputs, a[2]) }
+    e.start(from, pick(all.outputs, a[3]))
     if a.len > 5 { e.preview(true) }
     let t = std.perf.now_ns()
     let first: u64 = 0
@@ -41,10 +56,16 @@ pub fn main() -> u8 {
         provide { mic.win.Win, mic.win.Call, mic.dsp.Data } {
             let a = std.os.args()
             if a.len() == 0 { return 2 }
-            try { run(a[0..])? } catch { mic.win.Refused { why } => {
-                say(why)
-                return 1
-            } }
+            try { if a[0] == "measure" { measure(a[0..])? } else { run(a[0..])? } } catch {
+                mic.win.Refused { why } => {
+                    say(why)
+                    return 1
+                }
+                std.sys.IoError { .. } => {
+                    say("could not read or write a file")
+                    return 1
+                }
+            }
         }
     }
     0

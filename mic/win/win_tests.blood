@@ -27,6 +27,60 @@ fn catch_tone(out: str, alone: bool) -> Option<Heard> needs { Win, Call, std.sys
     } }
 }
 
+test "a pause of the microphone is heard once" {
+    let r = Ring.new(24000)
+    r.quiet(960)
+    let x = Vec.filled<f32>(480, 0.5)
+    let out = Vec.filled<f32>(480, 0.0)
+    // Sound comes and goes evenly.
+    for _ in 0..10u64 {
+        r.push(x)
+        r.pop(mut out)
+    }
+    assert r.missed == 0 && r.fill == 960
+    // The microphone says nothing for 50 ms.
+    for _ in 0..5u64 { r.pop(mut out) }
+    assert r.missed == 1440
+    // From here on 960 samples are there again before one is played.
+    let gaps: u64 = 0
+    for _ in 0..10u64 {
+        r.push(x)
+        r.pop(mut out)
+        if out[0] == 0.0 { gaps += 1 }
+        assert out[0] == out[479]
+    }
+    assert gaps == 1
+}
+
+test "a burst of the microphone does not leave the voice behind" {
+    let r = Ring.new(24000)
+    r.quiet(960)
+    let x = Vec.filled<f32>(480, 0.5)
+    for _ in 0..12u64 { r.push(x) }
+    for _ in 0..50u64 {
+        r.push(x)
+        // Never more than 90 ms.
+        assert r.fill <= 960 * 4 + 480
+    }
+}
+
+test "each format carries a sample there and back" {
+    for f in [Format.I16, .I24, .I24In32, .I32, .F32] {
+        let bytes: Vec<u8> = []
+        let x: [f32; 6] = [0.0, 0.5, -0.5, 1.0, -1.0, 0.123]
+        assert encode(x[0..], 2, f, mut bytes) == 12 * f.bytes()
+        let back: Vec<f32> = []
+        decode(bytes, 6, 2, f, mut back)
+        for i in 0..6u64 { assert std.f32.abs(back[i] - x[i]) < 0.0001 }
+        // Too loud is cut, never turned over.
+        let loud: [f32; 2] = [1.7, -9.0]
+        let _ = encode(loud[0..], 2, f, mut bytes)
+        back.clear()
+        decode(bytes, 2, 2, f, mut back)
+        assert back[0] > 0.99 && back[1] < -0.99
+    }
+}
+
 test "screen sharing does not hear a cable that is open alone" {
     provide { std.sys.Host, std.sys.Threads.Live, std.Unsafe } { provide { Win, Call } {
         if std.sys.Env.var_non_empty("MIC_TEST_OUT") is .Some(part) {
