@@ -122,3 +122,10 @@ test "the cable carries the voice whole" {
         }
     } }
 }
+test "a ring that ran empty gets longer, up to a limit" {
+    let n: f32 = 576.0
+    n = longer(n, 48000.0)
+    assert n == 816.0
+    for _ in 0..9 { n = longer(n, 48000.0) }
+    assert n == 1536.0
+}

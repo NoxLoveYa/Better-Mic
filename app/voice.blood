@@ -15,7 +15,7 @@ fn State.title(s: State) -> str {
 fn State.subtitle(s: State) -> str {
     if s.waits_for() != "" && !s.runs() { return if s.waits_for() == "the virtual cable" { "It starts by itself once that is installed." } else { "It starts by itself once that is plugged in." } }
     match s.news.run {
-        .On => if s.muted { "Other apps hear nothing." } else { "Other apps hear you through your filters." }
+        .On => if s.muted { "Other apps hear nothing." } else if (s.target() is .Some(d)) && !is_cable(d.name) { "It goes through your filters." } else { "Other apps hear you through your filters." }
         .Starting => "One moment."
         .Failed { why } => why.clone()
         .Off => "Press Start, and other apps hear you through your filters."
@@ -80,8 +80,8 @@ priv fn way(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
     let all = s.saved.chain.len()
     let (ins, in_ids) = s.inputs()
     let (outs, out_ids) = s.outputs()
-    let from = if s.microphone() is .Some(d) { short_name(d.name) } else { "None found" }
-    let to = if s.target() is .Some(d) { d.name.clone() } else { "Nowhere yet" }
+    let from = if s.saved.input != "" && find(s.devices.inputs, s.saved.input) is .None { "Not plugged in" } else if s.microphone() is .Some(d) { short_name(d.name) } else { "None found" }
+    let to = if s.saved.output != "" && find(s.devices.outputs, s.saved.output) is .None { "Not plugged in" } else if s.target() is .Some(d) { d.name.clone() } else { "Nowhere yet" }
     let most = (k.page_width() - 2.0 * buk.GAP_CARD) / 3.0 - 40.0
     v.col("way", ui.Box { gap: 14.0 }) { mut v =>
         v.row("cards", ui.Box { gap: buk.GAP_CARD }) { mut v =>

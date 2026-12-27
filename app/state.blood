@@ -292,12 +292,13 @@ fn State.hears(mut s: State, mut k: buk.Kit<Do>, news: mic.win.News, now: u64) {
                 for o in old { if o.id == b.id { was = o.peak } }
                 s.behind.push(mic.dsp.Behind { id: b.id.clone(), peak: fall(was, b.peak) })
             }
+            let others: f32 = if s.muted { -120.0 } else { news.filtered.peak }
             if news.turn % 2 == 0 {
                 push_level(mut s.past, news.heard.peak)
-                push_level(mut s.past_after, news.filtered.peak)
+                push_level(mut s.past_after, others)
             } else {
                 s.past[PAST - 1] = std.f32.max(s.past[PAST - 1], news.heard.peak)
-                s.past_after[PAST - 1] = std.f32.max(s.past_after[PAST - 1], news.filtered.peak)
+                s.past_after[PAST - 1] = std.f32.max(s.past_after[PAST - 1], others)
             }
             s.tune_hears(news)
         }

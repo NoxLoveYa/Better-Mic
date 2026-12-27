@@ -1,12 +1,14 @@
 /// Sound on its way to an output.
 ///
 /// The thread of the engine puts frames of 48 kHz in. They change to the rate of the device and wait in a ring of about
-/// 20 ms, which a thread of its own empties whenever the device asks. So a slow moment of the filters (the GPU busy
-/// with a game, say) is not heard at once. The rate moves by up to half a percent to keep the ring at its length, as the
+/// 12 ms, which a thread of its own empties whenever the device asks. So a slow moment of the filters is not heard at
+/// once. On a PC where it does run empty (the GPU busy with a game, say) it gets longer, 5 ms at a time. The rate moves by up to half a percent to keep the ring at its length, as the
 /// clocks of two devices never agree.
 namespace mic.win
 
-const TARGET_MS: f32 = 20.0
+const TARGET_MS: f32 = 12.0
+const MORE_MS: f32 = 5.0
+const MOST_MS: f32 = 32.0
 
 struct Ring {
     data: Vec<f32>
@@ -80,6 +82,8 @@ linear struct Sink {
     base: f64
     target: f32
     average: f32
+    /// Samples that were missing, as far as the length of the ring knows.
+    seen: u64 = 0
     /// Nothing was put in yet.
     fresh: bool = true
     work: Vec<f32>
@@ -141,7 +145,16 @@ fn Sink.push(mut s: Sink, frame: [f32]) {
         let n = s.target.to_u64()
         s.ring.with_mutex { mut r => r.quiet(n) }
     }
-    let fill = s.ring.with_mutex { mut r => r.fill }
+    let (fill, missed) = s.ring.with_mutex { mut r => (r.fill, r.missed) }
+    if missed > s.seen {
+        // After a long gap nothing came from the microphone: a longer ring does not help against that.
+        if missed - s.seen < s.port.rate.to_u64() / 20 {
+            s.target = longer(s.target, s.port.rate.to_f32())
+            let n = s.target.to_u64()
+            s.ring.with_mutex { mut r => r.target = n }
+        }
+        s.seen = missed
+    }
     s.average += (fill.to_f32() - s.average) * 0.02
     let off = std.f32.clamp((s.average - s.target) / s.target, -1.0, 1.0)
     s.rate.step = s.base * (1.0 + 0.005 * off.to_f64())
@@ -152,6 +165,9 @@ fn Sink.push(mut s: Sink, frame: [f32]) {
     if fill == 0 || fill.to_f32() > s.target * 4.0 { s.average = s.target }
     s.ring.with_mutex { mut r => r.push(work) }
 }
+
+/// The next length of a ring that ran empty.
+priv fn longer(target: f32, rate: f32) -> f32 { std.f32.min(target + rate * MORE_MS / 1000.0, rate * MOST_MS / 1000.0) }
 
 /// Milliseconds of sound that wait, the frame being filled among them.
 fn Sink.waiting(s: Sink) -> f32 { s.average / s.port.rate.to_f32() * 1000.0 + 10.0 }
