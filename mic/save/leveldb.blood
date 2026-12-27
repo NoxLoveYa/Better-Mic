@@ -1,0 +1,192 @@
+/// Reads one value out of the storage of a WebView2, where Better Mic kept its settings before version 1. It is a LevelDB:
+/// tables of sorted entries (`.ldb`) and a log of the newest (`.log`). Nothing is written.
+namespace mic.save
+
+/// The newest value found so far, and its number.
+struct Newest { number: u64 = 0, value: Option<Vec<u8>> = .None }
+
+fn Newest.add(mut n: Newest, number: u64, value: Option<Vec<u8>>) {
+    if number < n.number { return }
+    n.number = number
+    n.value = value.clone()
+}
+
+/// A place in bytes. Reading past the end gives zeros and sets `over`.
+struct Cursor { at: u64, end: u64, over: bool = false }
+
+fn Cursor.byte(mut c: Cursor, b: [u8]) -> u64 {
+    if c.at >= c.end || c.at >= b.len {
+        c.over = true
+        return 0
+    }
+    c.at += 1
+    b[c.at - 1].to_u64()
+}
+
+/// A number of `n` bytes, the lowest first.
+fn Cursor.fixed(mut c: Cursor, b: [u8], n: u32) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v |= c.byte(b) << (8 * i) }
+    v
+}
+
+fn Cursor.number(mut c: Cursor, b: [u8]) -> u64 {
+    let v: u64 = 0
+    for i in 0..9u32 {
+        let x = c.byte(b)
+        v |= (x & 127) << (7 * i)
+        if x < 128 { return v }
+    }
+    c.over = true
+    0
+}
+
+fn Cursor.bytes(mut c: Cursor, b: [u8], n: u64) -> Vec<u8> {
+    let end = std.num.min(c.end, b.len)
+    if c.at > end || n > end - c.at {
+        c.over = true
+        return []
+    }
+    c.at += n
+    b[c.at - n..c.at].to_vec()
+}
+
+/// The entries of the log for `key`.
+fn read_log(b: [u8], key: [u8], mut newest: Newest) {
+    let whole: Vec<u8> = []
+    let at: u64 = 0
+    while at + 7 <= b.len {
+        // Blocks of 32 KiB; a head never begins in the last six bytes.
+        let left = 32768 - at % 32768
+        if left < 7 {
+            at += left
+            continue
+        }
+        let c = Cursor { at: at + 4, end: b.len }
+        let n = c.fixed(b, 2)
+        let kind = c.byte(b)
+        let part = c.bytes(b, n)
+        if c.over || kind == 0 { return }
+        at = c.at
+        // 1 is a whole one, 2 to 4 the first, a middle and the last part.
+        if kind == 1 || kind == 2 { whole = [] }
+        for x in part { whole.push(x) }
+        if kind == 1 || kind == 4 { read_batch(whole, key, mut newest) }
+    }
+}
+
+fn read_batch(b: [u8], key: [u8], mut newest: Newest) {
+    let c = Cursor { at: 0, end: b.len }
+    let number = c.fixed(b, 8)
+    let count = c.fixed(b, 4)
+    for i in 0..count {
+        let put = c.byte(b) == 1
+        let n = c.number(b)
+        let name = c.bytes(b, n)
+        let value: Option<Vec<u8>> = .None
+        if put {
+            let n = c.number(b)
+            value = .Some(c.bytes(b, n))
+        }
+        if c.over { return }
+        if name[0..] == key { newest.add(number + i, value) }
+    }
+}
+
+/// A block of a table, unpacked. After it stand one byte for how it is packed and four to check it.
+fn block(b: [u8], at: u64, size: u64) -> Vec<u8> {
+    let c = Cursor { at, end: b.len }
+    let raw = c.bytes(b, size)
+    let packed = c.byte(b)
+    if c.over || packed > 1 { return [] }
+    if packed == 0 { return raw }
+    snappy.decompress(raw, 64 * 1024 * 1024) catch { _ => [] }
+}
+
+/// The entries of a block. Keys leave out what they share with the one before.
+fn entries(b: [u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let out: Vec<(Vec<u8>, Vec<u8>)> = []
+    if b.len < 4 { return out }
+    let tail = Cursor { at: b.len - 4, end: b.len }
+    let restarts = tail.fixed(b, 4)
+    if restarts > (b.len - 4) / 4 { return out }
+    let c = Cursor { at: 0, end: b.len - 4 - restarts * 4 }
+    let key: Vec<u8> = []
+    while c.at < c.end {
+        let shared = c.number(b)
+        let more = c.number(b)
+        let size = c.number(b)
+        let rest = c.bytes(b, more)
+        let value = c.bytes(b, size)
+        if c.over || shared > key.len() { return out }
+        let name = key[0..shared].to_vec()
+        for x in rest { name.push(x) }
+        key = name.clone()
+        out.push((name, value))
+    }
+    out
+}
+
+fn read_table(b: [u8], key: [u8], mut newest: Newest) {
+    if b.len < 48 { return }
+    let c = Cursor { at: b.len - 48, end: b.len }
+    let _ = c.number(b)
+    let _ = c.number(b)
+    let at = c.number(b)
+    let size = c.number(b)
+    let mark = Cursor { at: b.len - 8, end: b.len }
+    if mark.fixed(b, 8) != 0xDB47_7524_8B80_FB57 { return }
+    for (_, place) in entries(block(b, at, size)) {
+        let p = Cursor { at: 0, end: place.len() }
+        let at = p.number(place)
+        let size = p.number(place)
+        for (name, value) in entries(block(b, at, size)) {
+            // The key ends with its number and whether it was put or removed.
+            if name.len() < 8 || name[0..name.len() - 8] != key { continue }
+            let t = Cursor { at: name.len() - 8, end: name.len() }
+            let tag = t.fixed(name, 8)
+            newest.add(tag >> 8, if (tag & 255) == 1 { .Some(value.clone()) } else { .None })
+        }
+    }
+}
+
+/// A text of the storage: a byte says how it is written.
+fn text_in(value: [u8]) -> str {
+    if value.len == 0 { return "" }
+    if value[0] == 0 {
+        let units: Vec<u16> = []
+        let i: u64 = 1
+        while i + 1 < value.len {
+            units.push(value[i].to_u16() | (value[i + 1].to_u16() << 8))
+            i += 2
+        }
+        return std.sys.utf16_slice_to_utf8(units) catch { _ => "" }
+    }
+    // Latin-1: two bytes in UTF-8 from 128 on.
+    let out: Vec<u8> = []
+    for x in value[1..] {
+        if x < 128 { out.push(x) } else {
+            out.push(0xC0 | (x >> 6))
+            out.push(0x80 | (x & 63))
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// What a page of `origin` keeps under `name`; `folder` is the `leveldb` of its Local Storage.
+pub fn stored(folder: str, origin: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let key: Vec<u8> = []
+    for x in std.bytes.of_str("_$origin") { key.push(x) }
+    key.push(0)
+    key.push(1)
+    for x in std.bytes.of_str(name) { key.push(x) }
+    let newest = Newest {}
+    let files = std.sys.Fs.list(folder) catch { _ => [] }
+    for f in files {
+        let table = std.text.ends_with(f.name, ".ldb")
+        if !table && !std.text.ends_with(f.name, ".log") { continue }
+        let b = std.sys.Fs.read("$folder\\${f.name}") catch { _ => [] }
+        if table { read_table(b, key, mut newest) } else { read_log(b, key, mut newest) }
+    }
+    if newest.value is .Some(v) { .Some(text_in(v)) } else { .None }
+}

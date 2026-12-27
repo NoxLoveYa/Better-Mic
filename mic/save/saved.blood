@@ -1,0 +1,173 @@
+/// What Better Mic remembers: the settings in `settings.json`, and each preset in a file of its own.
+///
+/// Both have the names and the shape of the versions before 1.0, so presets go back and forth, and the settings of an old
+/// version are read once from the storage of its window.
+namespace mic.save
+
+/// Where the files are. Also the name Windows knows the app by.
+pub const APP: str = "dev.bettermic.app"
+
+@derive(Eq, Show)
+pub struct Saved {
+    /// Ids of devices; empty: the one Windows uses, or the cable for the output.
+    pub input: str = ""
+    pub output: str = ""
+    pub chain: Vec<mic.dsp.Filter> = first_chain()
+    /// Closing the window keeps the app in the tray.
+    pub close_to_tray: bool = false
+    /// "Start with Windows" was turned on once by itself; since then Windows knows better.
+    pub autostart_done: bool = false
+    /// The user has said no to NVIDIA.
+    pub nvidia_asked: bool = false
+    /// The preset the chain came from; empty: none.
+    pub preset: str = ""
+    pub look: mic.light.Look = mic.light.Look {}
+    /// 0 follows Windows, 1 is light, 2 dark. New in 1.0.
+    pub theme: i64 = 0
+    /// The first steps were gone through or closed. New in 1.0.
+    pub welcomed: bool = false
+}
+
+/// The chain of a new installation: the preset "Fifine" of the versions before.
+pub fn first_chain() -> Vec<mic.dsp.Filter> {
+    let clean = mic.dsp.Filter.new(.Denoise, "first-0")
+    let gain = mic.dsp.Filter.new(.Gain, "first-1")
+    gain.set("gain", .Number { n: 9.9 })
+    let eq = mic.dsp.Filter.new(.Eq, "first-2")
+    eq.set("low", .Number { n: -2.0 })
+    eq.set("mid", .Number { n: -14.0 })
+    eq.set("high", .Number { n: -7.5 })
+    let expander = mic.dsp.Filter.new(.Expander, "first-3")
+    expander.set("ratio", .Number { n: 2.0 })
+    expander.set("threshold", .Number { n: -30.5 })
+    expander.set("output_gain", .Number { n: 4.5 })
+    let compressor = mic.dsp.Filter.new(.Compressor, "first-4")
+    compressor.set("ratio", .Number { n: 3.0 })
+    compressor.set("threshold", .Number { n: -15.0 })
+    compressor.set("attack_time", .Number { n: 4.0 })
+    compressor.set("release_time", .Number { n: 100.0 })
+    let limiter = mic.dsp.Filter.new(.Limiter, "first-5")
+    limiter.set("threshold", .Number { n: -1.5 })
+    [clean, gain, eq, expander, compressor, limiter]
+}
+
+priv fn text(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(t) { t.as_str() ?? "" } else { "" }
+}
+
+priv fn yes(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(t) { t.as_bool() ?? false } else { false }
+}
+
+/// Reads settings; none when it is no text of ours. What is missing or broken starts as in a new installation.
+pub fn Saved.read(words: str) -> Option<Saved> {
+    let v: std.json.Value = std.json.Value.parse(words) catch { _ => .Null }
+    let .Some(chain) = v.get_view("chain") else { return .None }
+    if chain is .List { .. } {} else { return .None }
+    let s = Saved {
+        input: text(v, "input"), output: text(v, "output"), chain: mic.dsp.read_chain(chain, "saved", true)
+        close_to_tray: yes(v, "closeToTray"), autostart_done: yes(v, "autostartDefaulted")
+        nvidia_asked: yes(v, "nvidiaPromptDismissed"), preset: text(v, "activePreset"), welcomed: yes(v, "welcomed")
+    }
+    if v.get_view("quadcast") is .Some(q) { s.look = mic.light.Look.read(q) }
+    if v.get_view("theme") is .Some(t) { s.theme = match t.as_str() ?? "" { "light" => 1, "dark" => 2, _ => 0 } }
+    .Some(s)
+}
+
+pub fn Saved.words(s: Saved) -> str {
+    let theme = if s.theme == 1 { "light" } else if s.theme == 2 { "dark" } else { "system" }
+    std.json.encode(mic.dsp.object(
+        ["input", "output", "chain", "closeToTray", "autostartDefaulted", "nvidiaPromptDismissed", "activePreset", "quadcast", "theme", "welcomed"]
+        [
+            or_null(s.input), or_null(s.output), mic.dsp.chain_json(s.chain), .Bool { value: s.close_to_tray }
+            .Bool { value: s.autostart_done }, .Bool { value: s.nvidia_asked }, or_null(s.preset), s.look.json()
+            .Str { value: theme }, .Bool { value: s.welcomed }
+        ],
+    ))
+}
+
+priv fn or_null(t: str) -> std.json.Value { if t == "" { .Null } else { .Str { value: t.clone() } } }
+
+/// Where the files are, and what the old version left.
+@derive(Eq, Show)
+pub struct Places { pub folder: str, pub old: str }
+
+/// `.None` when Windows does not say where an app keeps its files.
+pub fn places() -> Option<Places> needs { std.sys.Env } {
+    let .Some(roaming) = std.sys.Env.var_non_empty("APPDATA") else { return .None }
+    let local = std.sys.Env.var_non_empty("LOCALAPPDATA") ?? ""
+    .Some(Places { folder: "$roaming\\$APP", old: "$local\\$APP\\EBWebView\\Default\\Local Storage\\leveldb" })
+}
+
+@derive(Eq, Show)
+pub enum From { Own, OldVersion, Nowhere }
+
+/// The settings, and where they come from.
+pub fn Places.load(p: Places) -> (Saved, From) needs { std.sys.Fs } {
+    let words = std.sys.Fs.read_text("${p.folder}\\settings.json") catch { _ => "" }
+    if Saved.read(words) is .Some(s) { return (s, .Own) }
+    for origin in ["http://tauri.localhost", "https://tauri.localhost"] {
+        if stored(p.old, origin, "better-mic") is .Some(words) {
+            if Saved.read(words) is .Some(s) {
+                // It knows the app already.
+                s.welcomed = true
+                return (s, .OldVersion)
+            }
+        }
+    }
+    (Saved {}, .Nowhere)
+}
+
+/// False when it could not be written.
+pub fn Places.keep(p: Places, s: Saved) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(p.folder)?
+        std.sys.Fs.write_atomic("${p.folder}\\settings.json", std.bytes.of_str(s.words()))?
+        true
+    } catch { _ => false }
+}
+
+/// Whether a preset may have this name, which is that of its file.
+pub fn good_name(name: str) -> bool {
+    if name == "" { return false }
+    let all = std.bytes.of_str(name)
+    for b in all {
+        // Letters of other scripts are all from 128 on; what Windows refuses in a name is below.
+        if !(b >= 128 || std.text.is_ascii_alnum(b) || b == 32 || b == 45 || b == 95) { return false }
+    }
+    all[0] != 32 && all[all.len() - 1] != 32
+}
+
+pub fn Places.presets(p: Places) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let files = std.sys.Fs.list("${p.folder}\\presets") catch { _ => [] }
+    for f in files {
+        if std.text.ends_with(f.name, ".json") { out.push(std.text.strip_suffix(f.name, ".json") catch { _ => "" }) }
+    }
+    out.sort_by { a, b => std.text.cmp(std.text.lower(a), std.text.lower(b)) }
+    out
+}
+
+/// The chain of a preset. `.None` when the file is not there or no preset.
+pub fn Places.preset(p: Places, name: str) -> Option<Vec<mic.dsp.Filter>> needs { std.sys.Fs } {
+    let words = std.sys.Fs.read_text("${p.folder}\\presets\\$name.json") catch { _ => return .None }
+    let v: std.json.Value = std.json.Value.parse(words) catch { _ => return .None }
+    if v is .List { .. } { .Some(mic.dsp.read_chain(v, name, false)) } else { .None }
+}
+
+pub fn Places.keep_preset(p: Places, name: str, chain: [mic.dsp.Filter]) -> bool needs { std.sys.Fs } {
+    if !good_name(name) { return false }
+    try {
+        std.sys.Fs.make_dir_all("${p.folder}\\presets")?
+        std.sys.Fs.write_atomic("${p.folder}\\presets\\$name.json", std.bytes.of_str(std.json.encode(mic.dsp.chain_json(chain))))?
+        true
+    } catch { _ => false }
+}
+
+pub fn Places.drop_preset(p: Places, name: str) -> bool needs { std.sys.Fs } {
+    if !good_name(name) { return false }
+    try {
+        std.sys.Fs.remove("${p.folder}\\presets\\$name.json")?
+        true
+    } catch { _ => false }
+}

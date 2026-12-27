@@ -1,0 +1,201 @@
+namespace mic.save
+
+priv fn low(mut b: Vec<u8>, v: u64, n: u32) { for i in 0..n { b.push(((v >> (8 * i)) & 255).to_u8()) } }
+priv fn add(mut b: Vec<u8>, more: [u8]) { for x in more { b.push(x) } }
+priv fn size(mut b: Vec<u8>, v: u64) {
+    let v = v
+    while v >= 128 {
+        b.push(((v & 127) | 128).to_u8())
+        v = v >> 7
+    }
+    b.push(v.to_u8())
+}
+
+/// Records of a log, with parts no longer than a block has room for.
+priv fn log_of(batches: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in batches {
+        let at: u64 = 0
+        while true {
+            let left = 32768 - out.len() % 32768
+            if left < 7 {
+                for _ in 0..left { out.push(0) }
+                continue
+            }
+            let n = std.num.min(left - 7, b.len() - at)
+            let last = at + n == b.len()
+            low(mut out, 0, 4)
+            low(mut out, n, 2)
+            out.push(if at == 0 && last { 1 } else if at == 0 { 2 } else if last { 4 } else { 3 })
+            add(mut out, b[at..at + n])
+            at += n
+            if last { break }
+        }
+    }
+    out
+}
+
+priv fn put(number: u64, key: [u8], value: Option<Vec<u8>>) -> Vec<u8> {
+    let b: Vec<u8> = []
+    low(mut b, number, 8)
+    low(mut b, 1, 4)
+    b.push(if value is .Some(_) { 1 } else { 0 })
+    size(mut b, key.len)
+    add(mut b, key)
+    if value is .Some(v) {
+        size(mut b, v.len())
+        add(mut b, v)
+    }
+    b
+}
+
+/// A block with one restart point, and its tail; says where it is.
+priv fn block_of(mut file: Vec<u8>, all: [(Vec<u8>, Vec<u8>)], packed: bool) -> Vec<u8> {
+    let b: Vec<u8> = []
+    let last: Vec<u8> = []
+    for (key, value) in all {
+        let same: u64 = 0
+        while same < key.len() && same < last.len() && key[same] == last[same] { same += 1 }
+        size(mut b, same)
+        size(mut b, key.len() - same)
+        size(mut b, value.len())
+        add(mut b, key[same..])
+        add(mut b, value)
+        last = key.clone()
+    }
+    low(mut b, 0, 4)
+    low(mut b, 1, 4)
+    let raw = if packed { snappy.compress(b) catch { _ => [] } } else { b }
+    let place: Vec<u8> = []
+    size(mut place, file.len())
+    size(mut place, raw.len())
+    add(mut file, raw)
+    file.push(if packed { 1 } else { 0 })
+    low(mut file, 0, 4)
+    place
+}
+
+priv fn table_of(all: [(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+    let file: Vec<u8> = []
+    let data = block_of(mut file, all, true)
+    let index = block_of(mut file, [([122], data)], false)
+    let foot: Vec<u8> = [0, 0]
+    add(mut foot, index)
+    while foot.len() < 40 { foot.push(0) }
+    low(mut foot, 0xDB47_7524_8B80_FB57, 8)
+    add(mut file, foot)
+    file
+}
+
+priv fn keyed(key: [u8], number: u64, put: bool) -> Vec<u8> {
+    let k = key.to_vec()
+    low(mut k, (number << 8) | (if put { 1 } else { 0 }), 8)
+    k
+}
+
+test "the newest value wins, wherever it is" {
+    let key: Vec<u8> = [97, 0, 1, 98]
+    let n = Newest {}
+    read_table(table_of([(keyed([97, 0, 1, 97], 9, true), [1]), (keyed(key, 5, true), [1, 65]), (keyed(key, 3, true), [1, 66])]), key, mut n)
+    assert n.value == .Some([1, 65])
+    read_log(log_of([put(4, key, .Some([1, 67]))]), key, mut n)
+    assert n.value == .Some([1, 65])
+    read_log(log_of([put(6, [120], .Some([1])), put(7, key, .Some([1, 68]))]), key, mut n)
+    assert n.value == .Some([1, 68])
+    read_log(log_of([put(8, key, .None)]), key, mut n)
+    assert n.value is .None
+}
+
+test "a value longer than a block of the log is put together" {
+    let key: Vec<u8> = [107]
+    let long: Vec<u8> = [1]
+    for i in 0..100000u64 { long.push((i % 90 + 33).to_u8()) }
+    let n = Newest {}
+    read_log(log_of([put(1, [120], .Some(Vec.filled(32740, 7))), put(2, key, .Some(long.clone()))]), key, mut n)
+    assert n.value == .Some(long)
+}
+
+test "broken files give nothing and do not stop the app" {
+    let key: Vec<u8> = [97]
+    let whole = table_of([(keyed(key, 5, true), [1, 65])])
+    let log = log_of([put(4, key, .Some([1, 67]))])
+    for cut in 0..whole.len() {
+        let n = Newest {}
+        read_table(whole[0..cut], key, mut n)
+        read_table(whole[cut..], key, mut n)
+    }
+    for i in 0..whole.len() {
+        let bad = whole.clone()
+        bad[i] = 255
+        let n = Newest {}
+        read_table(bad, key, mut n)
+    }
+    for cut in 0..log.len() {
+        let n = Newest {}
+        read_log(log[0..cut], key, mut n)
+        assert n.value is .None
+    }
+}
+
+test "both ways to write a text are read" {
+    let latin: [u8; 4] = [1, 65, 0xE9, 66]
+    assert text_in(latin[0..]) == "AéB"
+    let wide: [u8; 5] = [0, 65, 0, 0x1C, 0x20]
+    assert text_in(wide[0..]) == "A“"
+}
+
+test "settings come back as they were" {
+    let s = Saved { input: "wasapi:{1}", preset: "Fifine", close_to_tray: true, autostart_done: true, theme: 2, welcomed: true }
+    s.look.effect = .Comet
+    s.chain[1].on = false
+    let back = Saved.read(s.words())
+    assert back == .Some(s)
+    assert Saved.read(Saved {}.words()) == .Some(Saved {})
+}
+
+test "settings of an old version are read, and broken ones are not" {
+    let old = "{\"input\":\"wasapi:a\",\"output\":null,\"chain\":[{\"id\":\"x-1\",\"kind\":\"gain\",\"enabled\":false,\"params\":{\"gain\":3.5}},{\"id\":\"y\",\"kind\":\"later\"}],\"closeToTray\":true,\"autostartDefaulted\":true,\"nvidiaPromptDismissed\":true,\"activePreset\":\"Mine\",\"presetBaseline\":\"[]\",\"quadcast\":{\"effect\":\"fire\",\"brightness\":40}}"
+    let .Some(s) = Saved.read(old) else {
+        assert false
+        return
+    }
+    assert s.input == "wasapi:a" && s.output == "" && s.chain.len() == 1 && s.chain[0].id == "x-1" && !s.chain[0].on
+    assert s.chain[0].number("gain", 0.0) == 3.5 && s.close_to_tray && s.autostart_done && s.nvidia_asked && s.preset == "Mine"
+    assert s.look.effect == .Fire && s.look.brightness == 40 && s.theme == 0 && !s.welcomed
+    for bad in ["", "{", "null", "[]", "{\"chain\":5}", "{\"input\":1}"] { assert Saved.read(bad) is .None }
+}
+
+test "names of presets" {
+    for good in ["Fifine", "My mic 2", "a-b_c", "Été", "麦克风"] { assert good_name(good) }
+    for bad in ["", "a/b", "..", "a.b", "a\\b", "x:y", " a", "a ", "a\"b", "a*", "q?"] { assert !good_name(bad) }
+}
+
+test "presets are kept, listed, read and removed" {
+    provide { std.sys.Host } {
+        let p = Places { folder: "${std.sys.Env.var_non_empty("TEMP") ?? "."}\\better-mic-tests-${std.perf.now_ns()}", old: "" }
+        assert p.presets().len() == 0 && p.preset("one") is .None
+        assert p.load() == (Saved {}, From.Nowhere)
+        assert p.keep_preset("one", first_chain()) && p.keep_preset("Another", []) && !p.keep_preset("a/b", [])
+        assert p.presets() == ["Another", "one"]
+        let .Some(c) = p.preset("one") else {
+            assert false
+            return
+        }
+        assert mic.dsp.same(c, first_chain())
+        assert p.drop_preset("one") && !p.drop_preset("one") && p.presets() == ["Another"]
+        let s = Saved { theme: 1 }
+        assert p.keep(s) && p.load() == (s, From.Own)
+        std.sys.Fs.remove_tree(p.folder) catch { _ => {} }
+    }
+}
+
+/// Reads the settings of a Better Mic before 1.0 on this PC, where `MIC_TEST_OLD` asks for it.
+test "the storage of a real old version" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var_non_empty("MIC_TEST_OLD") is .None { return }
+        let .Some(p) = places() else { return }
+        let (s, from) = Places { folder: "nowhere", old: p.old }.load()
+        assert from == .OldVersion
+        std.sys.Stdio.eprintln(s.words())
+    }
+}

@@ -2,6 +2,7 @@
 Package {
     name: "mic"
     version: "1.0.0"
+    deps: [Dep { name: "snappy", source: .Blood }]
     ffi: .Some { value: Ffi {
         symbols: ["mic_weights", "@indirect", "GetLastError", "CloseHandle", "CreateEventW", "SetEvent", "ResetEvent", "WaitForSingleObject", "WaitForMultipleObjects", "FormatMessageW", "lstrlenW", "RtlMoveMemory", "LocalAlloc", "LocalFree", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoTaskMemFree", "PropVariantClear", "AvSetMmThreadCharacteristicsW", "AvRevertMmThreadCharacteristics", "LoadLibraryExW", "FreeLibrary", "GetProcAddress", "SetEnvironmentVariableW", "CreatePipe", "SetHandleInformation", "CreateProcessW", "GetExitCodeProcess", "TerminateProcess", "CreateFileW", "ReadFile", "WriteFile", "GetOverlappedResult", "CancelIoEx", "CM_Get_Device_Interface_List_SizeW", "CM_Get_Device_Interface_ListW", "HidD_GetPreparsedData", "HidD_FreePreparsedData", "HidD_SetNumInputBuffers", "HidP_GetCaps", "HidP_GetValueCaps"]
         common: Link { c_sources: ["native/data.c"], c_flags: ["-std=c23"] }

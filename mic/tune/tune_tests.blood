@@ -1,0 +1,79 @@
+namespace mic.tune
+
+priv fn ticks(before: f32, after: f32, n: u64) -> Vec<Tick> { Vec.filled(n, Tick { before, after }) }
+
+priv fn value(chain: [mic.dsp.Filter], kind: mic.dsp.Kind, key: str) -> f64 {
+    for f in chain { if f.kind == kind { return f.number(key, -999.0) } }
+    -999.0
+}
+
+priv const KNOWN: Heard = Heard { silence: -80.0, normal: -25.0, quiet: -35.0, loud: -8.0, noise: -60.0 }
+
+test "the chains are those of the version before" {
+    let t = Tuner.new([], false)
+    for (h, want) in CHAINS {
+        let c = t.chain(Heard { silence: h[0], normal: h[1], quiet: h[2], loud: h[3], noise: h[4] }, .Balanced)
+        let have: [f64; 4] = [value(c, .Gain, "gain"), value(c, .Expander, "threshold"), value(c, .Compressor, "threshold"), value(c, .Compressor, "output_gain")]
+        for i in 0..4u64 { assert std.f64.abs(have[i] - want[i]) < 0.000001 }
+    }
+}
+
+test "a part without sound or without a voice is done again" {
+    assert judge(.Silence, ticks(-20.0, -20.0, 9), Heard {}).1 == .NoSound
+    assert judge(.Normal, ticks(-80.0, -100.0, 200), KNOWN).1 == .NotHeard
+    let mixed = ticks(-20.0, -100.0, 80)
+    for t in ticks(-20.0, -30.0, 20) { mixed.push(t) }
+    assert judge(.Normal, mixed, KNOWN).1 == .NotHeard
+    for t in ticks(-20.0, -30.0, 10) { mixed.push(t) }
+    assert judge(.Normal, mixed, KNOWN) == (-30.0, .Good)
+}
+
+test "what can be used but better done again is told" {
+    assert judge(.Normal, ticks(-41.0, -39.0, 50), KNOWN) == (-39.0, .TooQuiet)
+    assert judge(.Quiet, ticks(-20.0, -25.0, 50), KNOWN).1 == .NotQuieter
+    assert judge(.Quiet, ticks(-20.0, -40.0, 50), KNOWN).1 == .Good
+    let loud = ticks(-10.0, -9.0, 50)
+    assert judge(.Loud, loud, KNOWN).1 == .Good
+    loud.push(Tick { before: -0.2, after: -1.0 })
+    assert judge(.Loud, loud, KNOWN).1 == .Clips
+}
+
+test "percentile and median" {
+    let v: Vec<f32> = [3.0, 1.0, 2.0, 4.0]
+    assert percentile(v, 0.0) == 1.0 && percentile(v, 50.0) == 2.0 && percentile(v, 90.0) == 4.0
+    assert median(v) == 2.5
+    assert median([]) == FLOOR && percentile([], 90.0) == FLOOR
+}
+
+test "polarity, delay, hum and the loaded noise remover of the user stay" {
+    let clean = mic.dsp.Filter.new(.Denoise, "mine")
+    clean.set("method", .Text { t: "nvidia" })
+    let hum = mic.dsp.Filter.new(.Dehum, "hum")
+    hum.on = false
+    let own: Vec<mic.dsp.Filter> = [mic.dsp.Filter.new(.Delay, "d"), clean, mic.dsp.Filter.new(.Gate, "g"), hum, mic.dsp.Filter.new(.Polarity, "p")]
+    let t = Tuner.new(own, true)
+    assert t.nvidia
+    let c = t.chain(KNOWN, .Warm)
+    let ids: Vec<str> = []
+    for f in c { ids.push(f.id.clone()) }
+    assert ids == ["p", "hum", "mine", "tuned-gain", "tuned-eq3", "tuned-expander", "tuned-compressor", "tuned-limiter", "d"]
+    assert !c[1].on && value(c, .Eq, "high") == -2.0
+    assert t.listening()[1].id == "mine"
+    // Without the SDK the other one cleans, under an id of its own.
+    let other = Tuner.new(own, false)
+    assert !other.nvidia && other.listening()[1].id == "tuned-denoise"
+    // Without a remover of the user: the best there is.
+    assert Tuner.new([], true).nvidia
+}
+
+test "every value of a chain is one its slider has" {
+    for q in [-120.0f32, -60.0, -10.0, 0.0] { for n in [-120.0f32, -40.0, 0.0] {
+        for f in Tuner.new([], false).chain(Heard { silence: n, normal: q, quiet: q, loud: q, noise: n }, .Broadcast) {
+            for r in f.kind.ranges() {
+                let v = f.number(r.key, -999.0)
+                assert v >= r.low && v <= r.high
+                assert std.f64.abs(v / r.step - std.f64.round(v / r.step)) < 0.0001
+            }
+        }
+    } }
+}

@@ -1,0 +1,212 @@
+/// Turns what the microphone heard while the user was silent, spoke, whispered, shouted and typed into a chain.
+///
+/// All levels are peaks in dB, as the engine tells them about 30 times a second. Those "after" come from behind the noise
+/// remover and the tone and before any gain, so they say what gain, expander and compressor will see.
+namespace mic.tune
+
+@derive(Copy, Eq, Show)
+pub enum Part { Silence, Normal, Quiet, Loud, Noise }
+
+pub const PARTS: [Part; 5] = [.Silence, .Normal, .Quiet, .Loud, .Noise]
+
+pub fn Part.seconds(p: Part) -> f32 {
+    match p { .Silence => 5.0, .Normal => 8.0, .Quiet => 6.0, .Loud => 5.0, .Noise => 5.0 }
+}
+
+pub const FLOOR: f32 = -120.0
+/// Fewer levels than this, and nothing arrived.
+priv const FEWEST: u64 = 10
+/// This share of the levels has to be voice.
+priv const LEAST_VOICE: f32 = 0.25
+
+/// The microphone before the filters, and after those that run while it is measured.
+@derive(Copy, Eq, Show)
+pub struct Tick { pub before: f32, pub after: f32 }
+
+/// What each part measured, `FLOOR` where it has not.
+@derive(Copy, Eq, Show)
+pub struct Heard { pub silence: f32 = FLOOR, pub normal: f32 = FLOOR, pub quiet: f32 = FLOOR, pub loud: f32 = FLOOR, pub noise: f32 = FLOOR }
+
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    Good
+    /// Nothing came from the microphone.
+    NoSound
+    /// The user was not heard; the part has to be done again.
+    NotHeard
+    /// The rest can be used, but better done again.
+    TooQuiet, NotQuieter, Clips
+}
+
+/// The user has to do the part again.
+pub fn Verdict.fails(v: Verdict) -> bool { v == .NoSound || v == .NotHeard }
+
+/// From here on it is voice, in the parts with a normal and with a quiet one. A noise remover leaves silence near
+/// -100 dB, and the gaps between words must not count.
+pub fn normal_from(silence: f32) -> f32 { std.f32.max(silence + 10.0, -60.0) }
+pub fn quiet_from(silence: f32) -> f32 { std.f32.max(silence + 6.0, -65.0) }
+
+priv fn sorted(values: [f32]) -> Vec<f32> {
+    let v: Vec<f32> = []
+    for x in values { if std.f32.is_finite(x) { v.push(x) } }
+    v.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    v
+}
+
+/// The value that `p` percent do not exceed.
+pub fn percentile(values: [f32], p: f32) -> f32 {
+    let v = sorted(values)
+    if v.len() == 0 { return FLOOR }
+    let rank = std.f32.ceil(std.f32.clamp(p, 0.0, 100.0) / 100.0 * v.len().to_f32()).to_u64()
+    v[std.num.min(std.num.max(rank, 1), v.len()) - 1]
+}
+
+pub fn median(values: [f32]) -> f32 {
+    let v = sorted(values)
+    if v.len() == 0 { return FLOOR }
+    let mid = v.len() / 2
+    if v.len() % 2 == 1 { v[mid] } else { (v[mid - 1] + v[mid]) / 2.0 }
+}
+
+/// What a part has measured, and whether it is any good. `known` holds the parts before it.
+pub fn judge(part: Part, ticks: [Tick], known: Heard) -> (f32, Verdict) {
+    if ticks.len < FEWEST { return (FLOOR, .NoSound) }
+    let all: Vec<f32> = []
+    for t in ticks { all.push(t.after) }
+    match part {
+        .Silence => (percentile(all, 90.0), .Good)
+        .Noise => (percentile(all, 90.0), .Good)
+        .Loud => {
+            let clips = false
+            for t in ticks { if t.before >= -0.5 { clips = true } }
+            (percentile(all, 95.0), if clips { .Clips } else { .Good })
+        }
+        _ => {
+            let from = if part == .Normal { normal_from(known.silence) } else { quiet_from(known.silence) }
+            let before: Vec<f32> = []
+            let after: Vec<f32> = []
+            for t in ticks {
+                if t.after > from {
+                    before.push(t.before)
+                    after.push(t.after)
+                }
+            }
+            if after.len().to_f32() < LEAST_VOICE * ticks.len.to_f32() { return (FLOOR, .NotHeard) }
+            let level = median(after)
+            let verdict: Verdict = if part == .Normal && median(before) < -40.0 { .TooQuiet } else if part == .Quiet && level >= known.normal { .NotQuieter } else { .Good }
+            (level, verdict)
+        }
+    }
+}
+
+pub fn Heard.set(mut h: Heard, part: Part, level: f32) {
+    match part {
+        .Silence => { h.silence = level }
+        .Normal => { h.normal = level }
+        .Quiet => { h.quiet = level }
+        .Loud => { h.loud = level }
+        .Noise => { h.noise = level }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Balanced, Warm, Crisp, Broadcast }
+
+pub const TONES: [Tone; 4] = [.Balanced, .Warm, .Crisp, .Broadcast]
+
+/// Low, mid and high in dB.
+pub fn Tone.bands(t: Tone) -> (f64, f64, f64) {
+    match t { .Balanced => (1.0, -3.0, 0.0), .Warm => (3.0, -3.0, -2.0), .Crisp => (0.0, -3.0, 3.0), .Broadcast => (2.0, -6.0, 1.0) }
+}
+
+/// What one run of the tuning works with. The ids stay the same for every chain it makes, so that the engine keeps its
+/// filters, and those the user has already are taken over: the noise remover is not loaded again, and the mains
+/// frequency that was found is not looked for again.
+@derive(Eq, Show)
+pub struct Tuner {
+    pub nvidia: bool
+    /// The chain of the user at the start.
+    pub own: Vec<mic.dsp.Filter>
+}
+
+priv fn Tuner.find(t: Tuner, kind: mic.dsp.Kind) -> Option<mic.dsp.Filter> {
+    for f in t.own { if f.kind == kind { return .Some(f.clone()) } }
+    .None
+}
+
+/// The noise remover of the user, else NVIDIA where it is there.
+pub fn Tuner.new(own: [mic.dsp.Filter], nvidia: bool) -> Tuner {
+    let t = Tuner { nvidia, own: own.to_vec() }
+    if t.find(.Denoise) is .Some(f) { t.nvidia = nvidia && f.text("method", "rnnoise") == "nvidia" }
+    t
+}
+
+priv fn Tuner.make(t: Tuner, kind: mic.dsp.Kind, values: [(str, f64)]) -> mic.dsp.Filter {
+    let f = mic.dsp.Filter.new(kind, "tuned-${kind.key()}")
+    for (key, value) in values {
+        for r in kind.ranges() { if r.key == key { f.set(key, .Number { n: r.fit(value) }) } }
+    }
+    f
+}
+
+priv fn Tuner.clean(t: Tuner) -> mic.dsp.Filter {
+    let method = if t.nvidia { "nvidia" } else { "rnnoise" }
+    let f = t.make(.Denoise, [])
+    f.set("method", .Text { t: method.clone() })
+    if t.find(.Denoise) is .Some(own) { if own.text("method", "rnnoise") == method { f.id = own.id } }
+    f
+}
+
+priv fn Tuner.hum(t: Tuner) -> mic.dsp.Filter { if t.find(.Dehum) is .Some(own) { own } else { t.make(.Dehum, []) } }
+
+priv fn Tuner.eq(t: Tuner, tone: Tone) -> mic.dsp.Filter {
+    let (low, mid, high) = tone.bands()
+    t.make(.Eq, [("low", low), ("mid", mid), ("high", high)])
+}
+
+/// What runs while the parts are measured: nothing that depends on the level. The silence also gives the hum filter the
+/// seconds it needs to tell 50 from 60 Hz.
+pub fn Tuner.listening(t: Tuner) -> Vec<mic.dsp.Filter> { [t.hum(), t.clean(), t.eq(.Balanced)] }
+
+/// The value a slider can have that is nearest.
+pub fn mic.dsp.Range.fit(r: mic.dsp.Range, value: f64) -> f64 {
+    if !std.f64.is_finite(value) { return r.start }
+    // Halves go up, as they always did here.
+    let steps = std.f64.floor(value / r.step + 0.5) * r.step
+    std.f64.clamp(std.f64.round(steps * 1000.0) / 1000.0, r.low, r.high)
+}
+
+/// The chain for what was heard. Polarity, delay and the hum filter are those of the user; the rest is new.
+pub fn Tuner.chain(t: Tuner, h: Heard, tone: Tone) -> Vec<mic.dsp.Filter> {
+    // Speech to about -15 dB.
+    let gain = fit(.Gain, "gain", std.f64.clamp(-15.0 - h.normal.to_f64(), -10.0, 30.0))
+    let quiet = h.quiet.to_f64() + gain
+    let loud = h.loud.to_f64() + gain
+    // The expander closes just above the louder of the two noises, but stays under a quiet voice.
+    let noise = std.f64.max(h.silence.to_f64(), h.noise.to_f64()) + gain
+    let closes = fit(.Expander, "threshold", within(noise + 3.0, -60.0, quiet - 6.0))
+    // A quiet voice is lifted to about -10 dB, and the shout ends at -3 dB after that.
+    let lift = fit(.Compressor, "output_gain", std.f64.clamp(-10.0 - quiet, 0.0, 24.0))
+    let holds = std.f64.clamp(1.5 * (-3.0 - lift - loud / 3.0), -60.0, 0.0)
+    if holds >= loud { holds = std.f64.clamp(loud, -60.0, 0.0) }
+
+    let out: Vec<mic.dsp.Filter> = []
+    if t.find(.Polarity) is .Some(f) { out.push(f) }
+    out.push(t.hum())
+    out.push(t.clean())
+    out.push(t.make(.Gain, [("gain", gain)]))
+    out.push(t.eq(tone))
+    out.push(t.make(.Expander, [("ratio", 3.0), ("threshold", closes), ("attack_time", 1.0), ("release_time", 100.0), ("output_gain", 0.0)]))
+    out.push(t.make(.Compressor, [("ratio", 3.0), ("threshold", holds), ("attack_time", 1.0), ("release_time", 100.0), ("output_gain", lift)]))
+    out.push(t.make(.Limiter, [("threshold", -1.0), ("release_time", 60.0)]))
+    if t.find(.Delay) is .Some(f) { out.push(f) }
+    out
+}
+
+/// Like clamp, but `high` may be below `low`, and wins then.
+priv fn within(x: f64, low: f64, high: f64) -> f64 { std.f64.min(high, std.f64.max(low, x)) }
+
+priv fn fit(kind: mic.dsp.Kind, key: str, value: f64) -> f64 {
+    for r in kind.ranges() { if r.key == key { return r.fit(value) } }
+    value
+}
