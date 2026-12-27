@@ -1,0 +1,142 @@
+/// What Better Mic can fetch and install: the virtual cable of VB-Audio, and the noise remover of NVIDIA. Both come from
+/// their makers and ask for administrator rights themselves.
+namespace mic.win
+
+@derive(Eq, Show)
+pub struct Gpu {
+    pub name: str
+    /// Which build of the noise remover fits: Turing, Ampere, Ada or Blackwell.
+    pub build: str
+}
+
+/// From the number NVIDIA gives a generation.
+priv fn build_for(cap: str) -> Option<str> {
+    let t = std.text.trim(cap)
+    if t == "7.5" { return .Some("Turing") }
+    if t == "8.9" { return .Some("Ada") }
+    if std.text.starts_with(t, "8.") { return .Some("Ampere") }
+    if std.text.starts_with(t, "10.") || std.text.starts_with(t, "12.") { return .Some("Blackwell") }
+    .None
+}
+
+/// "NVIDIA GeForce RTX 5080, 12.0".
+priv fn gpu_in(line: str) -> Option<Gpu> {
+    let at: Option<u64> = .None
+    for i in 0..line.len() { if line.byte(i) == 44 { at = .Some(i) } }
+    let .Some(comma) = at else { return .None }
+    let all = std.bytes.of_str(line)
+    let .Some(build) = build_for(std.text.from_utf8_lossy(all[comma + 1..])) else { return .None }
+    .Some(Gpu { name: std.text.trim(std.text.from_utf8_lossy(all[0..comma])), build })
+}
+
+/// The first card of NVIDIA that the noise remover works on: an RTX 20 or newer. It can take a second.
+pub fn gpu(root: str) -> Option<Gpu> needs { Win } {
+    let found: Option<Gpu> = .None
+    let p = Program.start("\"$root\\System32\\nvidia-smi.exe\" --query-gpu=name,compute_cap --format=csv,noheader") catch { _ => return .None }
+    while p.line() is .Some(line) { if found is .None { found = gpu_in(line) } }
+    if p.end() == 0 { found } else { .None }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Extra { Cable, Nvidia }
+
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    /// In bytes; `total` is 0 when the server does not say.
+    Fetching { done: u64, total: u64 }
+    /// Whether the maker has signed it.
+    Checking
+    /// Its own window is open, or that of Windows for the rights.
+    Installing
+}
+
+priv const FETCH: str = r#"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$dir = Join-Path ([IO.Path]::GetTempPath()) ('better-mic-' + [Guid]::NewGuid().ToString('N'))
+$failed = $false
+try {
+    New-Item -ItemType Directory $dir | Out-Null
+    $file = Join-Path $dir '{FILE}'
+    Add-Type -AssemblyName System.Net.Http
+    $client = New-Object System.Net.Http.HttpClient
+    $client.Timeout = [TimeSpan]::FromMinutes(60)
+    $resp = $client.GetAsync('{URL}', [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+    [void]$resp.EnsureSuccessStatusCode()
+    $total = [long]$resp.Content.Headers.ContentLength
+    $in = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+    $out = [IO.File]::Create($file)
+    try {
+        $buf = New-Object byte[] 1048576
+        $done = 0L
+        $last = 0L
+        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+            $out.Write($buf, 0, $n)
+            $done += $n
+            if ($done - $last -ge {EVERY}) { $last = $done; 'PROGRESS {0} {1}' -f $done, $total }
+        }
+    } finally {
+        $out.Dispose()
+        $in.Dispose()
+    }
+    'STAGE verify'
+    {UNPACK}
+    $sig = Get-AuthenticodeSignature $exe
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '{SIGNER}') { throw ('The installer is not signed by {MAKER} ({0}).' -f $sig.Status) }
+    if ('{DRY}' -ne 'yes') {
+        'STAGE install'
+        Start-Process $exe -Verb RunAs -Wait
+    }
+} catch {
+    $e = $_.Exception
+    while ($e.InnerException) { $e = $e.InnerException }
+    'ERROR ' + ($e.Message -replace '\s+', ' ')
+    $failed = $true
+} finally {
+    Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+}
+if ($failed) { exit 1 }
+"#
+/// `dry` fetches and checks, and stops before it installs.
+fn script_for(extra: Extra, build: str, dry: bool) -> str {
+    let (url, file, every, unpack, signer, maker) = match extra {
+        .Cable => (
+            "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip", "cable.zip", "131072"
+            r#"Expand-Archive $file -DestinationPath $dir -Force; $exe = Join-Path $dir 'VBCABLE_Setup_x64.exe'; if (-not (Test-Path $exe)) { throw 'The archive has no installer in it.' }"#
+            "Burel|VB-Audio", "VB-Audio"
+        )
+        .Nvidia => ("https://international.download.nvidia.com/Windows/broadcast/sdk/AFX/2025-01-21_NVIDIA_AFX_SDK_Win_v1.6.1.2-GA_$build.exe", "nvidia-afx.exe", "4194304", r#"$exe = $file"#, "NVIDIA", "NVIDIA")
+    }
+    let s = FETCH
+    for (hole, text) in [("{URL}", url), ("{FILE}", file), ("{EVERY}", every), ("{UNPACK}", unpack), ("{SIGNER}", signer), ("{MAKER}", maker), ("{DRY}", if dry { "yes" } else { "no" })] { s = std.text.replace(s, hole, text) }
+    s
+}
+
+/// What a line of the script says: a new stage, or what went wrong.
+priv enum Said { Now { stage: Stage }, Wrong { why: str }, Nothing }
+
+priv fn said(line: str) -> Said {
+    let words = std.text.split(line, " ")
+    if words[0] == "PROGRESS" && words.len() == 3 {
+        return .Now { stage: .Fetching { done: std.text.parse_u64(words[1]) catch { _ => 0 }, total: std.text.parse_u64(words[2]) catch { _ => 0 } } }
+    }
+    if line == "STAGE verify" { return .Now { stage: .Checking } }
+    if line == "STAGE install" { return .Now { stage: .Installing } }
+    if words[0] == "ERROR" { return .Wrong { why: std.text.strip_prefix(line, "ERROR ") catch { _ => line.clone() } } }
+    .Nothing
+}
+
+/// Fetches, checks and installs. It takes as long as the user does with the installer.
+pub fn install(root: str, extra: Extra, build: str, dry: bool, told: Stage -> ()) needs { Win } fails { Refused } {
+    let trouble = "The installer did not finish."
+    let p = Program.start(powershell(root, script_for(extra, build, dry)))?
+    while p.line() is .Some(line) {
+        match said(line) {
+            .Now { stage } => told(stage)
+            .Wrong { why } => { trouble = why }
+            .Nothing => {}
+        }
+    }
+    if p.end() != 0 { fail Refused { why: trouble } }
+}

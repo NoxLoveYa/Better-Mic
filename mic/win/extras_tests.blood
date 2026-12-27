@@ -1,0 +1,38 @@
+namespace mic.win
+
+test "the card and the build that fits it" {
+    assert gpu_in("NVIDIA GeForce RTX 5080, 12.0") == .Some(Gpu { name: "NVIDIA GeForce RTX 5080", build: "Blackwell" })
+    assert build_for("7.5") == .Some("Turing") && build_for("8.6") == .Some("Ampere") && build_for("8.9") == .Some("Ada")
+    assert build_for("6.1") is .None && build_for("") is .None && gpu_in("no devices were found") is .None
+}
+
+test "what the script says" {
+    assert said("PROGRESS 5 10") is .Now { stage: .Fetching { done: 5, total: 10 } }
+    assert said("STAGE verify") is .Now { stage: .Checking }
+    assert said("ERROR no such host") is .Wrong { why: "no such host" }
+    assert said("else") is .Nothing
+}
+
+test "a program is run, read and ended" {
+    provide { std.Unsafe } { provide { Win } {
+        let p = Program.start("cmd.exe /c echo one& echo.& echo two& exit 7") catch { _ => return }
+        assert p.line() == .Some("one") && p.line() == .Some("two") && p.line() is .None
+        assert p.end() == 7
+        let refused = try { Program.start("no-such-program.exe")?.end() == 99 } catch { _ => true }
+        assert refused
+    } }
+}
+
+/// `MIC_TEST_FETCH`: fetches the driver of the cable and checks who signed it. It does not install it.
+test "the cable is fetched and checked" {
+    provide { std.sys.Host, std.Unsafe } { provide { Win } {
+        let root = std.sys.Env.var_non_empty("SystemRoot") ?? ""
+        if std.sys.Env.var_non_empty("MIC_TEST_FETCH") is .None { return }
+        assert gpu(root) is .Some(_)
+        let stages: Vec<Stage> = []
+        let why = ""
+        try { install(root, .Cable, "", true, { s => { stages.push(s) } })? } catch { Refused { why: w } => { why = w } }
+        assert why == ""
+        assert stages.len() > 2 && stages[stages.len() - 1] == .Checking
+    } }
+}

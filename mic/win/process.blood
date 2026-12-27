@@ -1,0 +1,91 @@
+/// Runs a program without a window and reads what it says.
+namespace mic.win
+
+pub struct Program {
+    priv process: u64
+    priv from: u64
+    /// What it said and was not taken yet, and how much of that is gone.
+    priv said: Vec<u8> = []
+    priv ended: bool = false
+}
+
+pub fn Program.start(line: str) -> Program needs { Win } fails { Refused } {
+    let read: u64 = 0
+    let write: u64 = 0
+    // The process gets the end it writes to, and only that.
+    let shared: [u64; 3] = [24, 0, 1]
+    if Win.make_pipe(mut read, mut write, shared[0..], 0) == 0 { fail Refused { why: why(Win.last_error().to_i32()) } }
+    let _ = Win.inherit(read, 1, 0)
+    // 0x101: no window, and the three standard handles are given: no input, one pipe for the output, errors are dropped.
+    let startup: [u64; 13] = [0; 13]
+    startup[0] = 104
+    startup[7] = 0x101 << 32
+    startup[11] = write
+    let info: [u64; 3] = [0; 3]
+    let words = wide(line)
+    let good = Win.start(0, mut words, 0, 0, 1, 0x0800_0000, 0, 0, startup[0..], mut info[0..]) != 0
+    let code = Win.last_error()
+    let _ = Win.close(write)
+    if !good {
+        let _ = Win.close(read)
+        fail Refused { why: why(code.to_i32()) }
+    }
+    let _ = Win.close(info[1])
+    Program { process: info[0], from: read }
+}
+
+/// Its next line that is not empty; waits for it. None when it has ended.
+pub fn Program.line(mut p: Program) -> Option<str> needs { Win } {
+    while true {
+        let end: Option<u64> = .None
+        for i in 0..p.said.len() { if p.said[i] == 10 && end is .None { end = .Some(i) } }
+        if end is .None {
+            if p.ended {
+                if p.said.len() == 0 { return .None }
+                end = .Some(p.said.len())
+            } else {
+                if p.more() is .Some(bytes) { for b in bytes { p.said.push(b) } } else { p.ended = true }
+                continue
+            }
+        }
+        let n = end ?? 0
+        let text = std.text.trim(std.text.from_utf8_lossy(p.said[0..n])).clone()
+        p.said = p.said[std.num.min(n + 1, p.said.len())..].to_vec()
+        if text != "" { return .Some(text) }
+    }
+    .None
+}
+priv fn Program.more(p: Program) -> Option<Vec<u8>> needs { Win } {
+    let room: u64 = 4096
+    let mem = Win.alloc(0x40, room + 8)
+    let done = mem + room
+    let good = Win.read_file(p.from, mem, room.to_u32(), done, 0) != 0
+    let n: [u64; 1] = [0]
+    Win.read_u64(mut n[0..], done, 8)
+    let size = std.num.min(n[0] & 0xFFFF_FFFF, room)
+    let out = Vec.filled<u8>(size, 0)
+    if good && size > 0 { Win.read_u8(mut out, mem, size) }
+    let _ = Win.free(mem)
+    if good && size > 0 { .Some(out) } else { .None }
+}
+
+/// Waits for its end and returns its exit code.
+pub fn Program.end(move p: Program) -> u32 needs { Win } {
+    let _ = Win.wait(p.process, 0xFFFF_FFFF)
+    let code: u32 = 1
+    let _ = Win.exit_code(p.process, mut code)
+    let _ = Win.close(p.process)
+    let _ = Win.close(p.from)
+    code
+}
+
+/// The command that runs a script in the PowerShell every Windows has. `root` is the folder of Windows: a program named
+/// powershell beside ours is not started.
+pub fn powershell(root: str, script: str) -> str {
+    let raw: Vec<u8> = []
+    for u in std.utf16.utf8_to_utf16(script) {
+        raw.push((u & 255).to_u8())
+        raw.push((u >> 8).to_u8())
+    }
+    "\"$root\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${std.enc.base64_str(raw, .Standard)}"
+}
